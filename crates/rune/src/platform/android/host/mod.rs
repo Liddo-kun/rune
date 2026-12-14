@@ -190,6 +190,8 @@ pub(super) struct Host {
     pub(super) has_initial: bool,
     surface: Option<AndroidSurface>,
     perf_hint: super::perf_hint::AndroidPerfHint,
+    // UPSTREAM-DIVERGENCE: visible idle rest clock (`platform/android/idle_rest.rs`).
+    idle_rest: super::idle_rest::IdleRest,
     surface_translucent: bool,
     exclude_from_capture: bool,
     pointer_icon: i32,
@@ -226,6 +228,7 @@ impl Host {
             has_initial: false,
             surface: None,
             perf_hint: super::perf_hint::AndroidPerfHint::default(),
+            idle_rest: super::idle_rest::IdleRest::default(),
             surface_translucent: false,
             exclude_from_capture: false,
             pointer_icon: super::touch::POINTER_ICON_ARROW,

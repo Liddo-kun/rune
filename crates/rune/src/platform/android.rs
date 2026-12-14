@@ -37,6 +37,9 @@ mod frame_hooks_tests;
 pub(crate) mod haptics;
 #[cfg(target_os = "android")]
 mod host;
+// UPSTREAM-DIVERGENCE: visible idle rest for the Android host (see `idle_rest.rs`).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod idle_rest;
 pub(crate) mod ime_window;
 #[cfg(test)]
 mod ime_window_tests;

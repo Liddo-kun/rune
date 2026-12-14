@@ -238,6 +238,8 @@ pub(super) fn dispatch_with_target(
         }
         if is_suspend {
             host.perf_hint.on_suspend();
+            // UPSTREAM-DIVERGENCE: visible idle rest (`platform/android/idle_rest.rs`).
+            host.idle_rest.suspend();
             let (apply, _) = step_selection(host, selection::Event::Suspend);
             if let Some(p) = apply {
                 pending_ui = Some((Arc::clone(&host.bridge), host.current_scale(), p));
@@ -453,6 +455,12 @@ pub(super) fn dispatch_with_target(
                         }
                         continue;
                     }
+                    // UPSTREAM-DIVERGENCE: visible idle rest (`platform/android/idle_rest.rs`):
+                    // give back what the screen doesn't use before the frame that follows an idle
+                    // stretch, and soft-trim during sustained drawing.
+                    if let Some(action) = host.idle_rest.woke(crate::time::now()) {
+                        let _ = host.stack.trim_memory_on_surface(host.surface.as_ref(), action);
+                    }
                     let frame_started = crate::time::now();
                     let present_tid = host.present_worker_tid();
                     host.perf_hint.on_frame_start(frame_started, present_tid);
@@ -511,6 +519,11 @@ pub(super) fn dispatch_with_target(
                         }
                         needs_redraw |= sel_frame;
                         let wake = selection_jni::merge_wake(outcome.wake_after_secs, host.selection.wake_after_secs(now));
+                        // UPSTREAM-DIVERGENCE: visible idle rest (`platform/android/idle_rest.rs`):
+                        // a drawn frame pushes the rest out; an idle loop wakes once to rest.
+                        let rest_now = crate::time::now();
+                        host.idle_rest.frame_done(outcome.drew, rest_now);
+                        let wake = host.idle_rest.merge_wake(wake, rest_now);
                         let field_bounds_px = editor.bounds_px;
                         let follow = machine::step(
                             &mut host.state,
