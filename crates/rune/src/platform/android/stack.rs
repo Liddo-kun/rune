@@ -39,6 +39,8 @@ use super::surface::AndroidSurface;
 
 #[cfg(all(not(target_arch = "wasm32"), any(feature = "tooling", feature = "hot", debug_assertions, test)))]
 pub(crate) mod inspect;
+// UPSTREAM-DIVERGENCE: background polling for a paused or stopped activity (`background.rs`).
+mod background;
 mod lifecycle;
 mod saved_state;
 mod shutdown;

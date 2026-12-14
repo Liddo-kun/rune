@@ -92,6 +92,8 @@ pub(super) trait AndroidPage {
         action: super::memory::TrimMemoryAction,
     ) -> bool;
     fn notify_clock_change(&mut self, kind: crate::ClockChangeKind);
+    // UPSTREAM-DIVERGENCE: polls an initialized page while the activity is backgrounded.
+    fn hidden_wake(&mut self) -> Option<f64>;
     #[allow(clippy::too_many_arguments)]
     fn touch(
         &mut self,
@@ -380,6 +382,9 @@ impl<S: 'static> AndroidPage for TypedPage<S> {
     fn notify_clock_change(&mut self, kind: crate::ClockChangeKind) {
         self.notify_clock_change_inner(kind);
     }
+
+    // UPSTREAM-DIVERGENCE: background polling (`page/entry/background.rs`).
+    fn hidden_wake(&mut self) -> Option<f64> { self.hidden_wake_inner() }
 
     fn touch(
         &mut self,
