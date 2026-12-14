@@ -18,6 +18,9 @@ use crate::file_dialog::{
     FileHandleProvider,
 };
 use crate::runtime::RuntimeCore;
+// UPSTREAM-DIVERGENCE: path-based Open dialogs run the document picker and answer with copies
+// in the app cache (Tandem-owned `picker_copy`), so `Tx::open_file`/`Tx::open_files` callers work.
+use super::picker_copy;
 
 /// Which Android Storage Access Framework intent `RuneView` should launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +49,8 @@ pub(crate) enum PickStep {
     None,
     /// A path-based or folder dialog was refused with an error; schedule another frame to run its
     /// `on_answer` callback.
+    // UPSTREAM-DIVERGENCE: also returned when a path-based Open dialog's copies finished and its
+    // answer was queued.
     Refused,
     /// A handle-based open or save dialog was claimed and should be launched by `RuneView`.
     Start(PickRequest),
@@ -70,12 +75,17 @@ pub(crate) enum PickAnswer {
 }
 
 const ERR_FOLDER_UNSUPPORTED: &str = "folder dialogs are not supported on Android";
+// UPSTREAM-DIVERGENCE: only path-based Save dialogs are refused now; Open dialogs run the picker.
 const ERR_PATH_UNSUPPORTED: &str =
-    "path-based file dialogs are not supported on Android; use pick_file, pick_files, or pick_save_file";
+    "path-based save dialogs are not supported on Android; use pick_save_file";
 
 /// Claims the next pending file dialog from `rt`, refusing path-based and folder dialogs and
 /// translating handle-based open/save dialogs into a [`PickRequest`].
 pub(crate) fn take_pick(rt: &mut RuntimeCore) -> PickStep {
+    // UPSTREAM-DIVERGENCE: answer a path-based Open dialog whose picked documents finished copying.
+    if picker_copy::answer_finished(rt) {
+        return PickStep::Refused;
+    }
     if let Some((id, _)) = rt.take_photo_picker() {
         rt.answer_file_dialog(id, Ok(DialogAnswer::Unsupported));
         return PickStep::Refused;
@@ -91,7 +101,8 @@ pub(crate) fn take_pick(rt: &mut RuntimeCore) -> PickStep {
         }
         return PickStep::None;
     }
-    if !handles {
+    // UPSTREAM-DIVERGENCE: path-based Open dialogs fall through to the document picker below.
+    if !handles && kind != FileDialogKind::Open {
         if let Some((id, ..)) = rt.take_file_dialog() {
             rt.answer_file_dialog(id, Err(FileDialogError(ERR_PATH_UNSUPPORTED.into())));
             return PickStep::Refused;
@@ -132,6 +143,39 @@ pub(crate) fn deliver_pick<P: FileHandleProvider + 'static>(
         }
     };
     rt.answer_file_dialog(id, outcome);
+}
+
+/// [`deliver_pick`], except that documents picked for a path-based Open dialog
+/// ([`Tx::open_file`](crate::Tx::open_file), [`Tx::open_files`](crate::Tx::open_files)) are copied
+/// into `cache_root` on a task thread and answered as paths once copied (see `picker_copy`).
+// UPSTREAM-DIVERGENCE: Tandem addition so path-based Open dialogs work on Android.
+pub(crate) fn deliver_pick_or_copy<P: FileHandleProvider + 'static>(
+    rt: &mut RuntimeCore,
+    id: u64,
+    answer: PickAnswer,
+    make_provider: impl Fn(String) -> P,
+    cache_root: Option<std::path::PathBuf>,
+    wake: crate::runtime::Waker,
+) {
+    let path_open = !rt.file_dialog_handles()
+        && rt.file_dialog().is_some_and(|(kind, _)| kind == FileDialogKind::Open);
+    match answer {
+        PickAnswer::Picked(docs) if path_open && !docs.is_empty() => {
+            let handles = docs
+                .into_iter()
+                .map(|doc| {
+                    let name = if doc.name.is_empty() {
+                        fallback_display_name(&doc.uri)
+                    } else {
+                        doc.name
+                    };
+                    FileHandle::from_provider(name, make_provider(doc.uri))
+                })
+                .collect();
+            picker_copy::start(rt, id, handles, cache_root, wake);
+        }
+        answer => deliver_pick(rt, id, answer, make_provider),
+    }
 }
 
 pub(crate) fn build_request(

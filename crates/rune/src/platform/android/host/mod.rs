@@ -29,7 +29,8 @@ use super::machine::{State, Surface};
 use super::stack::PageStack;
 use super::surface::AndroidSurface;
 
-use self::emit::post_wake_from_any_thread;
+// UPSTREAM-DIVERGENCE: also used by `page.rs` to wake the host when picked copies are ready.
+pub(super) use self::emit::post_wake_from_any_thread;
 
 mod back;
 mod emit;

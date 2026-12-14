@@ -57,7 +57,8 @@ unsafe fn cancel_a11y_wake(env: *mut JNIEnv, host: &Host) {
     unsafe { call_void_0(env, view.obj, view.cancel_a11y_wake) };
 }
 
-pub(super) fn post_wake_from_any_thread(view_bridge: &Mutex<Option<ViewBridge>>) {
+// UPSTREAM-DIVERGENCE: visible to `platform::android` so `page.rs` can wake from a task thread.
+pub(in crate::platform::android) fn post_wake_from_any_thread(view_bridge: &Mutex<Option<ViewBridge>>) {
     let _ = bridge::with_jni_env(|env| {
         let guard = view_bridge.lock().unwrap_or_else(|e| e.into_inner());
         let Some(view) = guard.as_ref() else { return };

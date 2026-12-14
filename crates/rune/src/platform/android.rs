@@ -64,6 +64,10 @@ pub(crate) mod perf_hint;
 #[cfg(test)]
 mod perf_hint_tests;
 pub(crate) mod picker;
+// UPSTREAM-DIVERGENCE: Tandem-owned copies for path-based Open dialogs (see `picker_copy`).
+pub(crate) mod picker_copy;
+#[cfg(test)]
+mod picker_copy_tests;
 #[cfg(test)]
 mod picker_tests;
 pub(crate) mod presence;

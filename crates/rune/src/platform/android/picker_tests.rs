@@ -261,30 +261,11 @@ fn cancel_empty_selection_and_error_deliver_expected_outcomes() {
     assert_eq!(rt.state.single.pop().unwrap().unwrap_err(), "no document picker activity");
 }
 
+// UPSTREAM-DIVERGENCE: path-based Open dialogs now start the document picker (their copies are
+// tested in `picker_copy_tests`); only path-based Save and folder dialogs are refused.
 #[test]
-fn path_dialogs_and_open_folder_are_refused_with_errors() {
+fn path_save_and_open_folder_are_refused_with_errors() {
     let mut rt = make_rt();
-
-    // open_file (path)
-    rt.update(|_, tx| {
-        tx.open_file(FileDialogOptions::default(), |s: &mut AppState, res, _| {
-            s.paths.push(res.map_err(|e| e.0));
-        });
-    });
-    assert_eq!(take_pick(rt.core_mut()), PickStep::Refused);
-    assert!(rt.has_pending_input());
-    rt.frame(1.0 / 60.0);
-    assert!(rt.state.paths.pop().unwrap().is_err());
-
-    // open_files (paths)
-    rt.update(|_, tx| {
-        tx.open_files(FileDialogOptions::default(), |s: &mut AppState, res, _| {
-            s.many_paths.push(res.map_err(|e| e.0));
-        });
-    });
-    assert_eq!(take_pick(rt.core_mut()), PickStep::Refused);
-    rt.frame(1.0 / 60.0);
-    assert!(rt.state.many_paths.pop().unwrap().is_err());
 
     // save_file (path)
     rt.update(|_, tx| {
