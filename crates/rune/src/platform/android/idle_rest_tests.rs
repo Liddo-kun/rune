@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use super::IdleRest;
 use crate::platform::android::memory::TrimMemoryAction;
+// Upstream's own idle time, so the tests follow it when upstream changes it.
+use crate::window::rest::REST_AFTER;
 
-const REST_AFTER: Duration = Duration::from_secs(10);
 const SUSTAINED: Duration = Duration::from_secs(30);
 
 #[test]
@@ -28,7 +29,7 @@ fn an_idle_loop_wakes_once_to_rest_and_the_redraw_after_it_arms_nothing() {
     assert!((wake - REST_AFTER.as_secs_f64()).abs() < 1e-6);
     assert_eq!(idle.merge_wake(Some(60.0), t0), Some(wake), "the earlier wake wins");
     assert_eq!(idle.merge_wake(Some(1.0), t0), Some(1.0));
-    assert_eq!(idle.woke(t0 + Duration::from_secs(5)), None, "not due yet");
+    assert_eq!(idle.woke(t0 + REST_AFTER / 2), None, "not due yet");
 
     let due = t0 + REST_AFTER;
     assert_eq!(idle.woke(due), Some(TrimMemoryAction::Rest));
