@@ -401,7 +401,8 @@ impl<S: 'static> AndroidPage for TypedPage<S> {
         self.ensure_runtime(env, wake);
         if let Some(rt) = &mut self.rt {
             rt.with_driver(&mut |core, app| {
-                core.dispatch_platform_pointer(app, id, phase, x, y, time_secs, telemetry);
+                // UPSTREAM-DIVERGENCE: convert window dp to view points by the zoom (see `apply_android_touch`).
+                super::touch::apply_android_touch(core, app, id, phase, x, y, time_secs, telemetry);
             });
         }
     }

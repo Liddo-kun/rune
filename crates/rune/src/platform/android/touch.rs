@@ -504,6 +504,25 @@ pub(crate) fn apply_android_mouse_button(
     });
 }
 
+/// Applies a decoded Android finger or stylus touch in window dp to `core`, scaling into logical
+/// view points by `core.zoom()` as the hover, mouse and wheel paths above do.
+// UPSTREAM-DIVERGENCE: upstream passed touches on in window dp, so with `Cx::zoom` other than 1
+// every finger tap landed off target by the zoom factor (mouse input was already converted).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_android_touch(
+    core: &mut crate::runtime::RuntimeCore,
+    app: &mut dyn crate::runtime::AppDriver,
+    id: u64,
+    phase: TouchPhase,
+    x: f32,
+    y: f32,
+    time_secs: f64,
+    telemetry: PointerTelemetry,
+) {
+    let zoom = safe_zoom(core);
+    core.dispatch_platform_pointer(app, id, phase, x / zoom, y / zoom, time_secs, telemetry);
+}
+
 /// Decodes one `Event::Touch` sample for `machine::step`, routing hover, mouse buttons/moves,
 /// and finger/stylus touch cleanly while deduplicating mouse button state against
 /// `ACTION_BUTTON_PRESS` / `ACTION_BUTTON_RELEASE`. Returns `true` when a frame should be scheduled.
@@ -648,3 +667,8 @@ pub(crate) fn step_mouse_button(
     });
     true
 }
+
+// UPSTREAM-DIVERGENCE: Tandem-owned test for `apply_android_touch`.
+#[cfg(test)]
+#[path = "tandem_touch_zoom_tests.rs"]
+mod tandem_touch_zoom_tests;

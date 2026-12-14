@@ -16,6 +16,10 @@ Keyboard input:
 - Android: an app-drawn editor with `ImePurpose::Terminal` gets a raw-key keyboard (`TYPE_NULL`); upstream ignored `ime_purpose` on Android. `crates/rune/src/platform/android/editor.rs` (`EditorConfig::for_app`).
 - Tandem-owned tests for the above, registered at the end of `touch.rs` and `platform/android/input.rs`. `crates/rune/src/runtime/input/touch_tap_ime_tests.rs`, `crates/rune/src/platform/android/tandem_ime_tests.rs`.
 
+Touch:
+
+- Android: finger and stylus touches are converted from window dp to view points by the view's zoom (`Cx::zoom`), as mouse, hover and wheel input already were; upstream passed them unconverted, so at any zoom other than 1 every tap landed off target by the zoom factor. `crates/rune/src/platform/android/touch.rs` (`apply_android_touch`), `page.rs`; Tandem-owned test `tandem_touch_zoom_tests.rs`, registered at the end of `touch.rs`.
+
 File picker:
 
 - Android path-based Open dialogs (`Tx::open_file`, `Tx::open_files`) run the document picker and answer with copies in `<cacheDir>/rune-picked/` made on a task thread (copies from earlier processes or older than 24 hours are removed), instead of being refused; path-based Save and folder dialogs are still refused. Why: OpenCode's attach button uses `open_files`. `crates/rune/src/platform/android/picker_copy.rs` (Tandem-owned), `picker_copy_tests.rs` (Tandem-owned), `picker.rs`, `picker_tests.rs`, `page.rs`, `host/mod.rs`, `host/emit.rs`, `android.rs`.
