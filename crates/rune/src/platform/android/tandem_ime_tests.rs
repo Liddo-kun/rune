@@ -141,6 +141,33 @@ fn return_as_an_editor_action_leaves_the_caret_after_the_new_line() {
     assert_eq!(rt(&mut host).state.prompt.preedit().map(|p| p.0), Some("x"));
 }
 
+/// The same Return when the app's frame lands first and the keyboard's re-marking arrives after
+/// it (also seen on the tablet): the region is away from the caret, so nothing is composed and
+/// the caret stays after the line break.
+#[test]
+fn a_composing_region_away_from_the_caret_does_not_move_it() {
+    let (mut host, mut window) = form("prompt");
+    compose(&mut host, &mut window, "teh");
+    edit_now(&mut host, &mut window, ImeEdit::FinishComposingText);
+    send_key(&mut host, &mut window, map_editor_action(0).unwrap());
+    let _ = frame(&mut host, &mut window);
+    assert_eq!(window.selection_state().map(|s| s.sel_start), Some(4));
+
+    assert!(apply_ime_edit(rt(&mut host).core_mut(), &mut window, ImeEdit::SetComposingRegion { start: 0, end: 3 }));
+    let rt_ref = rt(&mut host);
+    rt_ref.frame(0.016);
+    let core = rt_ref.core_mut();
+    let text = core.ime_text_window(window.origin());
+    let sync = window.sync_after_frame(true, text, core.focused_preedit(), false);
+    assert_eq!(rt(&mut host).state.prompt.preedit(), None);
+    assert_eq!(rt(&mut host).state.prompt.range(), (4, 4));
+    assert_eq!(
+        sync.update_selection.map(|s| (s.sel_start, s.sel_end, s.composing_start, s.composing_end)),
+        Some((4, 4, -1, -1)),
+        "the keyboard hears that nothing is composing, even though the selection did not change",
+    );
+}
+
 /// The same Return with the caret inside a line ("Ab c|d"): the line splits at the caret.
 #[test]
 fn return_as_an_editor_action_mid_line_splits_at_the_caret() {

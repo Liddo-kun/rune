@@ -207,6 +207,12 @@ impl ImeWindow {
         }
     }
 
+    /// UPSTREAM-DIVERGENCE: whether the next frame must report the selection to the keyboard
+    /// even if it did not change (after a composing region was dropped).
+    pub(crate) fn wants_report(&self) -> bool {
+        self.last_reported.is_none() && !matches!(self.phase, WindowPhase::Inactive)
+    }
+
     /// Clears all cached window and selection state (on blur, pause, or destroy).
     pub(crate) fn clear(&mut self) {
         self.phase = WindowPhase::Inactive;
@@ -454,6 +460,7 @@ impl ImeWindow {
             // suggestions for); the frame's `updateSelection` tells it where the caret really
             // is, and it marks again from there.
             ImeEdit::SetComposingRegion { .. } if matches!(self.phase, WindowPhase::Behind(_)) => {
+                self.last_reported = None;
                 Vec::new()
             }
             ImeEdit::SetComposingRegion { start, end } => {
@@ -554,7 +561,7 @@ impl ImeWindow {
     }
 
     fn edit_set_composing_region(&mut self, start_u16: i32, end_u16: i32) -> Vec<TextInputAction> {
-        let Some((was_composing, visible_sel, _)) = self.fold_composing_into_committed() else {
+        let Some((was_composing, visible_sel, after_finish_caret)) = self.fold_composing_into_committed() else {
             return Vec::new();
         };
         let mut actions = Vec::with_capacity(usize::from(was_composing) + 2);
@@ -575,6 +582,22 @@ impl ImeWindow {
         let b_end = utf16_to_byte_ceil(&base.text, hi);
         if b_start >= b_end {
             self.phase = WindowPhase::Committed(base);
+            return actions;
+        }
+
+        // UPSTREAM-DIVERGENCE: `setComposingRegion` never moves the selection on Android. A field's
+        // composition sits at its caret here, so a region away from a collapsed caret (a keyboard
+        // re-marking the word before a line break it just sent) is not composed: composing it
+        // pulled the caret back into the word, in front of the new line. The keyboard is told
+        // again where the caret is and that nothing is composing.
+        if visible_sel.is_empty() && !(b_start..=b_end).contains(&visible_sel.start) {
+            if was_composing && visible_sel.start != after_finish_caret {
+                actions.push(TextInputAction::Ime(Ime::Select(
+                    (base.start + visible_sel.start)..(base.start + visible_sel.end),
+                )));
+            }
+            self.phase = WindowPhase::Committed(base);
+            self.last_reported = None;
             return actions;
         }
 
@@ -782,5 +805,7 @@ pub(crate) fn apply_ime_edit(
     for action in actions {
         accepted |= apply_text_input(rt, action);
     }
-    accepted
+    // UPSTREAM-DIVERGENCE: a dropped composing region asks for a frame, so the keyboard hears
+    // the selection again (`updateSelection` with no composing region).
+    accepted || window.wants_report()
 }
