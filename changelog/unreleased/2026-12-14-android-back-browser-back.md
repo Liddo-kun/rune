@@ -1,0 +1,1 @@
+- Offer an Android system Back press that no handler takes as `Key::Escape` to the app again as `Key::BrowserBack` before leaving the Activity, so apps can go back a screen once nothing is left to dismiss.

@@ -420,6 +420,55 @@ fn back_cancels_active_drag_before_leaving_app() {
 }
 
 #[test]
+fn back_offers_browser_back_once_escape_is_unconsumed() {
+    use crate::{Cx, El, Env, Key, Runtime, col, el};
+
+    struct NavApp {
+        panel_open: bool,
+        depth: usize,
+        keys: Vec<Key>,
+    }
+    fn view(s: &NavApp, _cx: &mut Cx<NavApp>) -> El {
+        let mut root = col().size(360.0, 800.0);
+        if s.panel_open {
+            root = root.child(el().key("panel").size(300.0, 200.0));
+        }
+        root
+    }
+
+    let mut rt = Runtime::new(NavApp { panel_open: true, depth: 1, keys: Vec::new() }, view, (360.0, 800.0), Env::new(true, 3.0));
+    rt.on_key = Some(|s, ev, _| {
+        s.keys.push(ev.key.clone());
+        match ev.key {
+            Key::Escape if s.panel_open => {
+                s.panel_open = false;
+                true
+            }
+            Key::BrowserBack if s.depth > 0 => {
+                s.depth -= 1;
+                true
+            }
+            _ => false,
+        }
+    });
+    rt.frame(0.0);
+
+    // Escape closes the panel; BrowserBack is not offered.
+    assert!(dispatch_back_escape(&mut rt));
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.state.depth, 1);
+    assert_eq!(rt.state.keys, [Key::Escape]);
+
+    // Nothing takes Escape, so the press goes back a screen as BrowserBack.
+    assert!(dispatch_back_escape(&mut rt), "unconsumed Escape must fall back to BrowserBack");
+    assert_eq!(rt.state.depth, 0);
+    assert_eq!(rt.state.keys, [Key::Escape, Key::Escape, Key::BrowserBack]);
+
+    // Neither key is taken at the root screen, so Android navigates back.
+    assert!(!dispatch_back_escape(&mut rt), "Back must leave the app when BrowserBack is unconsumed too");
+}
+
+#[test]
 fn choreographer_deduplicates_wakes_and_honors_animating_and_timers() {
     let mut s = State::default();
     let _ = run(&mut s, Event::Resumed);
