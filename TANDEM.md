@@ -4,7 +4,7 @@ Tandem-owned file (not in upstream). This branch, `tandem`, is `anomalyco/rune` 
 
 This file is only an inventory of the edits that exist in the code. Each edit to an upstream file carries an `UPSTREAM-DIVERGENCE: <why>` comment. When an edit is removed, or upstream ships an equivalent, delete its entry. Plans and to-dos do not belong here.
 
-Based on upstream commit: `4e6b55f89284395e407ff72820930ba8953386a8`.
+Based on upstream commit: `763cda3f5f615bd1d53e038bbbb07a0b1b2cf07e`.
 
 ## Divergence from upstream
 
@@ -23,7 +23,7 @@ Touch:
 
 File picker:
 
-- Android path-based Open dialogs (`Tx::open_file`, `Tx::open_files`) run the document picker and answer with copies in `<cacheDir>/rune-picked/` made on a task thread (copies from earlier processes or older than 24 hours are removed), instead of being refused; path-based Save and folder dialogs are still refused. Why: OpenCode's attach button uses `open_files`. `crates/rune/src/platform/android/picker_copy.rs` (Tandem-owned), `picker_copy_tests.rs` (Tandem-owned), `picker.rs`, `picker_tests.rs`, `page.rs`, `host/mod.rs`, `host/emit.rs`, `android.rs`.
+- Android path-based Open dialogs (`Tx::open_file`, `Tx::open_files`) run the document picker and answer with copies in `<cacheDir>/rune-picked/` made on a task thread (copies from earlier processes or older than 24 hours are removed), instead of being refused; path-based Save and folder dialogs are still refused. Why: OpenCode asks for paths when a plugin picks a file (`plugin_host/bridge/requests/dispatch.rs`) and for a project's picture, a diagnostics capture and a cookie import (`open_file`); its attach button no longer does (`Tx::pick_files` since opencode#70845). `crates/rune/src/platform/android/picker_copy.rs` (Tandem-owned), `picker_copy_tests.rs` (Tandem-owned), `picker.rs`, `picker_tests.rs`, `page.rs`, `host/mod.rs`, `host/emit.rs`, `android.rs`.
 
 Back:
 
@@ -36,4 +36,4 @@ Notifications and background:
 
 Memory:
 
-- The Android host runs desktop's visible idle rest: after 10 s without a drawn frame it gives back unused runtime and renderer caches and calls `App::on_rest`, and soft-trims every 30 s of sustained drawing, because Android 14+ sends no foreground `onTrimMemory`. `crates/rune/src/platform/android/idle_rest.rs` (Tandem-owned), `idle_rest_tests.rs` (Tandem-owned), `platform/android.rs`, `platform/android/host/{mod.rs,emit.rs}`.
+- The Android host runs desktop's visible idle rest: after upstream's `REST_AFTER` (2 s) without a drawn frame it gives back unused runtime and renderer caches and calls `App::on_rest`, and soft-trims every 30 s of sustained drawing, because Android 14+ sends no foreground `onTrimMemory`. `crates/rune/src/platform/android/idle_rest.rs` (Tandem-owned), `idle_rest_tests.rs` (Tandem-owned), `platform/android.rs`, `platform/android/host/{mod.rs,emit.rs}`.
