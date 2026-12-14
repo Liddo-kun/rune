@@ -99,6 +99,11 @@ pub(crate) fn dispatch_back_gesture_core(
 /// text fields (blur or IME composition), and active drags consume Escape so the Activity stays;
 /// focused controls that ignore Escape (such as a tapped button or switch) return `false` so
 /// Android navigates back.
+///
+/// When nothing consumes Escape, the press is then offered as `Key::BrowserBack` (the platform's
+/// own Back key) on a second zero-dt frame, so an app with screen-to-screen navigation can step
+/// back once every dismissible layer is closed; only when that is unconsumed too does Android
+/// navigate back.
 pub(crate) fn dispatch_back_escape_core(
     rt: &mut crate::runtime::RuntimeCore,
     app: &mut dyn crate::runtime::AppDriver,
@@ -106,6 +111,17 @@ pub(crate) fn dispatch_back_escape_core(
     rt.take_key_consumed();
     rt.key(crate::KeyEvent {
         key: crate::Key::Escape,
+        mods: crate::Mods::default(),
+    });
+    rt.frame(app, 0.0);
+    if rt.take_key_consumed() {
+        return true;
+    }
+    // UPSTREAM-DIVERGENCE: Escape only dismisses layers, so an app had no way to tell Android
+    // Back ("go back a screen") from Escape. Offering the unconsumed press as `Key::BrowserBack`
+    // lets apps navigate on Back without trapping it behind their Escape handling.
+    rt.key(crate::KeyEvent {
+        key: crate::Key::BrowserBack,
         mods: crate::Mods::default(),
     });
     rt.frame(app, 0.0);
