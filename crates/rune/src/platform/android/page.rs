@@ -493,9 +493,18 @@ impl<S: 'static> AndroidPage for TypedPage<S> {
     ) {
         if let Some(rt) = &mut self.rt {
             let bridge = Arc::clone(bridge);
-            picker::deliver_pick(rt.core_mut(), id, answer, move |uri| {
-                Document::new(Arc::clone(&bridge), uri)
-            });
+            // UPSTREAM-DIVERGENCE: path-based Open dialogs copy picked documents into the cache
+            // directory on a task thread, which wakes the host when the copies are ready.
+            let wake_bridge = Arc::clone(&bridge);
+            let wake: Waker = Arc::new(move || super::host::post_wake_from_any_thread(&wake_bridge));
+            picker::deliver_pick_or_copy(
+                rt.core_mut(),
+                id,
+                answer,
+                move |uri| Document::new(Arc::clone(&bridge), uri),
+                super::dirs::cache_dir(),
+                wake,
+            );
         }
     }
 
