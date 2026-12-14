@@ -557,6 +557,7 @@ impl<S: 'static> AndroidPage for TypedPage<S> {
         if let TextInputAction::KeyDown { repeat, .. } = &action {
             self.observability.report_key(true, *repeat, rt.core().has_focus(), None);
         }
+        let is_key = matches!(action, TextInputAction::KeyDown { .. });
         let mut action = Some(action);
         let mut accepted = false;
         rt.with_driver(&mut |core, app| {
@@ -564,6 +565,11 @@ impl<S: 'static> AndroidPage for TypedPage<S> {
                 accepted = input::apply_text_input_with_driver(core, app, action);
             }
         });
+        // UPSTREAM-DIVERGENCE: the key waits in the runtime's queue for the next frame, so the
+        // keyboard's text window is behind the field until then (`ImeWindow::note_runtime_key`).
+        if accepted && is_key {
+            self.ime_window.note_runtime_key();
+        }
         accepted
     }
 

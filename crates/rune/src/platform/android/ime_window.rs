@@ -98,6 +98,13 @@ enum WindowPhase {
     Inactive,
     /// Committed paragraph window from `RuntimeCore::ime_text()`.
     Committed(ImeText),
+    /// UPSTREAM-DIVERGENCE: the committed window while a key or editor action the view received
+    /// (Return from a keyboard's `performEditorAction`, a hardware key) waits in the runtime's
+    /// queue for the next frame. Until that frame the window doesn't show what the key does, so
+    /// offsets a keyboard computes from it are stale: a keyboard re-marking the word before its
+    /// cursor (`setComposingRegion`) right after Return would pull the caret back in front of
+    /// the new line.
+    Behind(ImeText),
     /// Open composition: `base` is the pre-composition paragraph window kept because
     /// `TextEdit::ime_text()` returns `None` while composing, and `comp` is spliced over
     /// `base.selection`.
@@ -184,7 +191,19 @@ impl ImeWindow {
     pub(crate) fn origin(&self) -> Option<usize> {
         match &self.phase {
             WindowPhase::Inactive => None,
-            WindowPhase::Committed(base) | WindowPhase::Composing { base, .. } => Some(base.start),
+            WindowPhase::Committed(base)
+            | WindowPhase::Behind(base)
+            | WindowPhase::Composing { base, .. } => Some(base.start),
+        }
+    }
+
+    /// UPSTREAM-DIVERGENCE: a key or editor action the runtime accepted from the view is queued
+    /// for the next frame; until [`Self::sync_after_frame`] the window is behind the field. An
+    /// open composition is folded first, as the runtime finishes it ahead of such a key.
+    pub(crate) fn note_runtime_key(&mut self) {
+        let _ = self.fold_composing_into_committed();
+        if let WindowPhase::Committed(base) = std::mem::take(&mut self.phase) {
+            self.phase = WindowPhase::Behind(base);
         }
     }
 
@@ -207,7 +226,7 @@ impl ImeWindow {
     fn visible(&self) -> Option<VisibleWindow> {
         match &self.phase {
             WindowPhase::Inactive => None,
-            WindowPhase::Committed(base) => {
+            WindowPhase::Committed(base) | WindowPhase::Behind(base) => {
                 let a = clamp_char_boundary(&base.text, base.selection.start);
                 let b = clamp_char_boundary(&base.text, base.selection.end).max(a);
                 Some(VisibleWindow {
@@ -326,7 +345,9 @@ impl ImeWindow {
 
         let prev_start = match &self.phase {
             WindowPhase::Inactive => None,
-            WindowPhase::Committed(base) | WindowPhase::Composing { base, .. } => Some(base.start),
+            WindowPhase::Committed(base)
+            | WindowPhase::Behind(base)
+            | WindowPhase::Composing { base, .. } => Some(base.start),
         };
 
         let origin_changed = match (ime_text, preedit) {
@@ -349,7 +370,9 @@ impl ImeWindow {
                     cursor: cur,
                 };
                 let base = match std::mem::take(&mut self.phase) {
-                    WindowPhase::Committed(base) | WindowPhase::Composing { base, .. } => base,
+                    WindowPhase::Committed(base)
+                    | WindowPhase::Behind(base)
+                    | WindowPhase::Composing { base, .. } => base,
                     WindowPhase::Inactive => ImeText {
                         text: String::new(),
                         start: 0,
@@ -395,7 +418,7 @@ impl ImeWindow {
     fn fold_composing_into_committed(&mut self) -> Option<(bool, Range<usize>, usize)> {
         match std::mem::take(&mut self.phase) {
             WindowPhase::Inactive => None,
-            WindowPhase::Committed(base) => {
+            WindowPhase::Committed(base) | WindowPhase::Behind(base) => {
                 let sel = base.selection.clone();
                 let caret = sel.end;
                 self.phase = WindowPhase::Committed(base);
@@ -426,6 +449,13 @@ impl ImeWindow {
                 new_cursor_position,
             } => self.edit_set_composing_text(text, new_cursor_position),
             ImeEdit::FinishComposingText => self.edit_finish_composing_text(),
+            // UPSTREAM-DIVERGENCE: a composing region marked against a window that is behind the
+            // field is dropped. It is the keyboard's own bookkeeping (the word it shows
+            // suggestions for); the frame's `updateSelection` tells it where the caret really
+            // is, and it marks again from there.
+            ImeEdit::SetComposingRegion { .. } if matches!(self.phase, WindowPhase::Behind(_)) => {
+                Vec::new()
+            }
             ImeEdit::SetComposingRegion { start, end } => {
                 self.edit_set_composing_region(start, end)
             }
@@ -457,7 +487,9 @@ impl ImeWindow {
     fn edit_commit_text(&mut self, text: String) -> Vec<TextInputAction> {
         match std::mem::take(&mut self.phase) {
             WindowPhase::Inactive => vec![TextInputAction::Ime(commit_text_event(text))],
-            WindowPhase::Committed(mut base) | WindowPhase::Composing { mut base, .. } => {
+            WindowPhase::Committed(mut base)
+            | WindowPhase::Behind(mut base)
+            | WindowPhase::Composing { mut base, .. } => {
                 let a = clamp_char_boundary(&base.text, base.selection.start);
                 let b = clamp_char_boundary(&base.text, base.selection.end).max(a);
                 if text.is_empty() {
@@ -481,7 +513,9 @@ impl ImeWindow {
             WindowPhase::Inactive => {
                 vec![TextInputAction::Ime(composing_text_event(text, new_cursor_position))]
             }
-            WindowPhase::Committed(base) | WindowPhase::Composing { base, .. } => {
+            WindowPhase::Committed(base)
+            | WindowPhase::Behind(base)
+            | WindowPhase::Composing { base, .. } => {
                 let a = clamp_char_boundary(&base.text, base.selection.start);
                 let b = clamp_char_boundary(&base.text, base.selection.end).max(a);
                 if text.is_empty() {
@@ -511,6 +545,9 @@ impl ImeWindow {
                 // commitText` sequence) can still resolve offsets against it.
                 self.phase = WindowPhase::Committed(base);
             }
+            // UPSTREAM-DIVERGENCE: still behind the queued key (keyboards send Return as
+            // `finishComposingText` + `performEditorAction`, then re-mark a word).
+            WindowPhase::Behind(base) => self.phase = WindowPhase::Behind(base),
             WindowPhase::Inactive => {}
         }
         vec![TextInputAction::FinishCompositionFromIme]

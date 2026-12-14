@@ -1,6 +1,7 @@
 //! UPSTREAM-DIVERGENCE: Tandem-owned tests (not in upstream) for keys and editor actions that
 //! reach the view while the keyboard is composing, a keyboard's Return committed as a line break
-//! to an app-owned editor, and a terminal's raw-key keyboard configuration.
+//! to an app-owned editor, a terminal's raw-key keyboard configuration, and a keyboard re-marking
+//! a word right after the Return it sent as an editor action.
 
 use crate::edit::TextEdit;
 use crate::runtime::HostRuntime;
@@ -16,6 +17,8 @@ use crate::platform::android::ime_window::{ImeEdit, ImeWindow, apply_ime_edit};
 struct Form {
     search: TextEdit,
     notes: TextEdit,
+    /// A composer: the app writes the line break for Return itself.
+    prompt: TextEdit,
     submitted: Vec<String>,
 }
 
@@ -29,6 +32,17 @@ fn form_view(s: &Form, _: &mut Cx<Form>) -> El {
             .on_edit(|f: &mut Form| &mut f.search)
             .on_submit(|f: &mut Form, _| f.submitted.push(f.search.text.clone())),
         text_input(&s.notes, st).key("notes").size(280.0, 80.0).on_edit(|f: &mut Form| &mut f.notes),
+        text_input(&s.prompt, st)
+            .key("prompt")
+            .size(280.0, 80.0)
+            .on_edit(|f: &mut Form| &mut f.prompt)
+            .on_input_key(|f: &mut Form, ev: &KeyEvent, _| {
+                if ev.key != Key::Enter || f.prompt.is_composing() {
+                    return false;
+                }
+                f.prompt.insert("\n");
+                true
+            }),
     ])
 }
 
@@ -78,13 +92,68 @@ fn compose<S: 'static>(host: &mut HostRuntime<S>, window: &mut ImeWindow, text: 
 /// A key press or editor action that reached the view (`RuneView.onKeyDown`, `sendKeyEvent`,
 /// `performEditorAction`), then a frame.
 fn device_key<S: 'static>(host: &mut HostRuntime<S>, window: &mut ImeWindow, event: KeyEvent) -> EditorSnapshot {
+    send_key(host, window, event);
+    frame(host, window)
+}
+
+/// What `Page::text_input` does with a key from the view: queues it in the runtime and marks the
+/// keyboard's window behind it until the next frame.
+fn send_key<S: 'static>(host: &mut HostRuntime<S>, window: &mut ImeWindow, event: KeyEvent) {
     let mut action = Some(TextInputAction::key_down(event, false));
     host.with_driver(&mut |core, app| {
         if let Some(a) = action.take() {
             assert!(apply_text_input_with_driver(core, app, a));
         }
     });
-    frame(host, window)
+    window.note_runtime_key();
+}
+
+/// One `InputConnection` edit with no frame after it.
+fn edit_now<S: 'static>(host: &mut HostRuntime<S>, window: &mut ImeWindow, edit: ImeEdit) {
+    apply_ime_edit(rt(host).core_mut(), window, edit);
+}
+
+/// SwiftKey's Return in a multi-line field, as logged on a tablet: `finishComposingText` and
+/// `performEditorAction(UNSPECIFIED)` in one batch, then, before the app's next frame, it reads the
+/// text and marks the word before its cursor composing again.
+#[test]
+fn return_as_an_editor_action_leaves_the_caret_after_the_new_line() {
+    let (mut host, mut window) = form("prompt");
+    compose(&mut host, &mut window, "Ping");
+
+    edit_now(&mut host, &mut window, ImeEdit::FinishComposingText);
+    send_key(&mut host, &mut window, map_editor_action(0).unwrap());
+    assert_eq!(window.window_text().as_deref(), Some("Ping"), "the keyboard reads the window before the frame");
+    edit_now(&mut host, &mut window, ImeEdit::SetComposingRegion { start: 0, end: 4 });
+    let _ = frame(&mut host, &mut window);
+
+    let state = &rt(&mut host).state.prompt;
+    assert_eq!(state.text, "Ping\n");
+    assert_eq!(state.preedit(), None, "the stale region is not composed");
+    assert_eq!(state.range(), (5, 5), "the caret is after the line break");
+    assert_eq!(window.selection_state().map(|s| (s.sel_start, s.composing_start)), Some((5, -1)));
+
+    // The next letter goes on the new line, and the keyboard can mark words again.
+    compose(&mut host, &mut window, "x");
+    assert_eq!(rt(&mut host).state.prompt.display().0, "Ping\nx");
+    let _ = edit(&mut host, &mut window, ImeEdit::CommitText("x".into()));
+    let _ = edit(&mut host, &mut window, ImeEdit::SetComposingRegion { start: 5, end: 6 });
+    assert_eq!(rt(&mut host).state.prompt.preedit().map(|p| p.0), Some("x"));
+}
+
+/// The same Return with the caret inside a line ("Ab c|d"): the line splits at the caret.
+#[test]
+fn return_as_an_editor_action_mid_line_splits_at_the_caret() {
+    let (mut host, mut window) = form("prompt");
+    let _ = edit(&mut host, &mut window, ImeEdit::CommitText("Ab cd".into()));
+    let _ = edit(&mut host, &mut window, ImeEdit::SetSelection { start: 4, end: 4 });
+
+    edit_now(&mut host, &mut window, ImeEdit::FinishComposingText);
+    send_key(&mut host, &mut window, map_editor_action(0).unwrap());
+    edit_now(&mut host, &mut window, ImeEdit::SetComposingRegion { start: 3, end: 4 });
+    let _ = frame(&mut host, &mut window);
+    let _ = edit(&mut host, &mut window, ImeEdit::CommitText("x".into()));
+    assert_eq!(rt(&mut host).state.prompt.text, "Ab c\nxd");
 }
 
 #[test]
