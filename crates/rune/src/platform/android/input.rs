@@ -72,6 +72,19 @@ fn apply_text_input_inner(rt: &mut RuntimeCore, app: Option<&mut dyn AppDriver>,
                     _ => false,
                 };
             }
+            // UPSTREAM-DIVERGENCE: a keyboard that commits a lone line break to an app-owned
+            // editor (`El::ime_cursor`, a terminal) pressed its Return key. It arrives as the key,
+            // as the iOS bridge delivers it, after any word still being composed; as committed
+            // text a terminal took it for a paste and its shell ran nothing.
+            if matches!(&ev, Ime::Commit(text) if text == "\n" || text == "\r")
+                && super::editor::app_editor_has_keyboard(rt)
+            {
+                if rt.has_active_or_queued_ime_composition() {
+                    rt.finish_composition_from_ime();
+                }
+                rt.key(KeyEvent::from(Key::Enter));
+                return true;
+            }
             rt.ime(ev);
             true
         }
@@ -120,7 +133,26 @@ pub(crate) fn apply_text_input(rt: &mut RuntimeCore, action: TextInputAction) ->
 /// Applies one translated Android text or key action with an [`AppDriver`] so hardware key
 /// presses preserve `Tx::physical_key()` and `Tx::key_base()`.
 pub(crate) fn apply_text_input_with_driver(rt: &mut RuntimeCore, app: &mut dyn AppDriver, action: TextInputAction) -> bool {
+    finish_composition_before_device_key(rt, &action);
     apply_text_input_inner(rt, Some(app), action)
+}
+
+/// UPSTREAM-DIVERGENCE: a key press or editor action that reaches the view (a hardware key, the
+/// keyboard's `sendKeyEvent` or `performEditorAction`) is one the Android keyboard did not take
+/// for its composition, so the word still being composed becomes text first and the keyboard is
+/// told to drop its copy, as an `EditText` treats composing text as text. The runtime's rule for
+/// desktop input methods (Return and Escape mid-composition are the input method's, and do
+/// nothing) otherwise swallowed the keyboard's own Return: a terminal ran nothing and a field's
+/// submit was lost. Keys [`ImeWindow`](super::ime_window::ImeWindow) makes from
+/// `InputConnection` edits go through [`apply_text_input`] and keep their composition.
+fn finish_composition_before_device_key(rt: &mut RuntimeCore, action: &TextInputAction) {
+    let TextInputAction::KeyDown { event, .. } = action else { return };
+    if matches!(event.key, Key::Modifier { .. } | Key::Media(_)) {
+        return;
+    }
+    if !rt.has_secure_focus() && rt.has_active_or_queued_ime_composition() {
+        rt.finish_composition();
+    }
 }
 
 /// Applies one translated Android key release with an [`AppDriver`] so held-key tracking and
@@ -498,3 +530,8 @@ pub(super) mod jni {
         })
     }
 }
+
+// UPSTREAM-DIVERGENCE: Tandem-owned tests for the Android keyboard fixes marked in this file and `editor.rs`.
+#[cfg(test)]
+#[path = "tandem_ime_tests.rs"]
+mod tandem_ime_tests;

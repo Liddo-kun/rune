@@ -708,11 +708,27 @@ impl RuntimeCore {
         }
     }
 
+    /// UPSTREAM-DIVERGENCE: a finger's tap finishes an open composition ahead of its press, as a
+    /// mouse's press does in `press_down`, which leaves it out for a finger so that a pan keeps
+    /// composing. Without it a tap on a control that keeps the field's focus
+    /// (`El::preserve_focus_on_press`: a composer's send button) ran its press while the word
+    /// still being composed was not yet part of the field's text; on Android every word is
+    /// composed. A tap in the focused field itself finishes it in `focus_input`, as a click does.
+    fn queue_tap_finish_ime(&mut self, x: f32, y: f32) {
+        let in_focused_field = !self.edit.app_ime_composing()
+            && self.modified_press_target(x, y).is_none()
+            && self.primary_target(x, y).and_then(|ti| self.textbox_input(ti)).is_some_and(|ji| {
+                !self.node_disabled(ji) && self.kbd.focus.path() == Some(self.tree.nodes[ji].path.as_str())
+            });
+        if !in_focused_field { self.queue_press_finish_ime(); }
+    }
+
     /// Finger lifted within `TOUCH_SLOP` as a tap: commit the focus, blur and selection changes
     /// that `press_down` deferred so pans, pinches, edge swipes and long presses keep the active
     /// field's focus and soft keyboard undisturbed.
     fn commit_touch_tap(&mut self, app: &dyn ViewDriver, x: f32, y: f32) {
         self.move_pointer(app, x, y, false, false);
+        self.queue_tap_finish_ime(x, y);
         if self.pointer.press.held().is_some_and(|h| !h.inside() || h.modified_press.is_some()) { return; }
         let target = self.primary_target(x, y);
         if target.and_then(|t| self.textbox_input(t)).is_none() { self.edit.clear_input_click(); }
@@ -796,3 +812,8 @@ mod catch_tests;
 #[cfg(test)]
 #[path = "touch_fling_boost_tests.rs"]
 mod fling_boost_tests;
+
+// UPSTREAM-DIVERGENCE: Tandem-owned tests for the tap-time composition finish in `commit_touch_tap`.
+#[cfg(test)]
+#[path = "touch_tap_ime_tests.rs"]
+mod tap_ime_tests;

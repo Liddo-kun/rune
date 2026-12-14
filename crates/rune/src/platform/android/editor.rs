@@ -5,9 +5,10 @@
 //! off-device.
 
 use crate::runtime::RuntimeCore;
-use crate::{Autofill, InputMode};
+use crate::{Autofill, ImePurpose, InputMode};
 
 // Android `android.text.InputType` constants.
+pub(crate) const TYPE_NULL: i32 = 0x0000_0000;
 pub(crate) const TYPE_CLASS_TEXT: i32 = 0x0000_0001;
 pub(crate) const TYPE_CLASS_NUMBER: i32 = 0x0000_0002;
 pub(crate) const TYPE_CLASS_PHONE: i32 = 0x0000_0003;
@@ -73,6 +74,23 @@ impl EditorConfig {
             ime_options: IME_FLAG_NO_EXTRACT_UI | IME_FLAG_NO_FULLSCREEN,
             autofill: None,
             accepts_content: false,
+        }
+    }
+
+    /// UPSTREAM-DIVERGENCE: keyboard configuration for an app-owned `El::ime_cursor` editor by
+    /// its [`ImePurpose`] (upstream gave every one `default_multiline`). A terminal asks for raw
+    /// keys with `TYPE_NULL`, as Android terminals do: the keyboard composes, corrects and
+    /// capitalises nothing and sends key events, because a shell can't take back a word it has
+    /// read when the keyboard rewrites it.
+    pub(crate) const fn for_app(purpose: ImePurpose) -> Self {
+        match purpose {
+            ImePurpose::Terminal => Self {
+                input_type: TYPE_NULL,
+                ime_options: IME_FLAG_NO_EXTRACT_UI | IME_FLAG_NO_FULLSCREEN,
+                autofill: None,
+                accepts_content: false,
+            },
+            ImePurpose::Normal | ImePurpose::Password => Self::default_multiline(),
         }
     }
 
@@ -215,9 +233,16 @@ pub(crate) fn active_editor_config(rt: &RuntimeCore) -> Option<EditorConfig> {
             rt.focused_editable_accepts_content(),
         );
     }
+    // UPSTREAM-DIVERGENCE: an app-owned editor's `El::ime_purpose` picks its keyboard, as on iOS.
     rt.ime_area.map(|_| {
-        EditorConfig::default_multiline().with_accepts_content(rt.accepts_commit_content())
+        EditorConfig::for_app(rt.edit.ime_purpose).with_accepts_content(rt.accepts_commit_content())
     })
+}
+
+/// UPSTREAM-DIVERGENCE: whether an app-owned `El::ime_cursor` editor, not a text field, has the
+/// soft keyboard (the rule [`active_editor_config`] uses).
+pub(crate) fn app_editor_has_keyboard(rt: &RuntimeCore) -> bool {
+    rt.focused_editable_input().is_none() && rt.ime_area.is_some()
 }
 
 /// Samples the current Android soft-keyboard configuration and consumes pending `ime_reset` and
