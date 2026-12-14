@@ -196,10 +196,13 @@ impl RuntimeCore {
         let unseen = self.unseen_before_and_after(&nodes, &skip_spans, unseen_needed, &mut scratch.unseen, &mut scratch.old_finder);
         let mut unkeyed_snap = apply_scratch::take_cleared(&mut scratch.unkeyed_snap);
         if !first && !matches!(kind, relayout::CommitKind::Relayout) {
-            unkeyed::check_unkeyed_shifts_into(
+            let has_unkeyed_abs = cfg!(debug_assertions)
+                || self.commit.key_diagnostics.warnings.is_some()
+                || unkeyed::has_unkeyed_abs(&next_summary, &nodes, &taffy);
+            unkeyed::check_unkeyed_shifts_with_abs(
                 &self.tree.nodes[..old_present_len], &nodes, &memo_reused, &self.tree.node_index, &taffy,
                 &mut self.commit.key_diagnostics.warnings, &mut scratch.old_unkeyed, &mut scratch.new_unkeyed,
-                &mut scratch.unkeyed_touched, &mut unkeyed_snap,
+                &mut scratch.unkeyed_touched, &mut unkeyed_snap, has_unkeyed_abs,
             );
         }
         // `El::matched` elements of this tree: (id, index, newly mounted).
@@ -694,10 +697,6 @@ impl RuntimeCore {
         (scratch.concealed, scratch.arrivals, scratch.mounted, scratch.unseen_ids, scratch.parent_slots) = (concealed, arrivals, mounted, unseen_ids, parent_slots);
         (scratch.slid, scratch.top_moved, scratch.rides_y, scratch.parent_dh) = (slid, top_moved, rides_y, parent_dh);
         (scratch.held, scratch.unkeyed_snap, scratch.has_revealed, scratch.unseen.unseen, scratch.live_by_id) = (held, unkeyed_snap, next_has_revealed, unseen, live_by_id);
-        #[cfg(not(feature = "baseline-taffy"))]
-        let mut taffy = taffy;
-        #[cfg(not(feature = "baseline-taffy"))]
-        taffy.clear_box_written();
         self.finalize_apply(
             app,
             tx,

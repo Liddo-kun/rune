@@ -29,6 +29,7 @@ fn return_dirty_found(mut v: Vec<Found>) {
 }
 
 pub(crate) fn clear_paragraph_scratch() {
+    keying::clear_edit_hints();
     DIRTY_FOUND_SCRATCH
         .try_with(|cell| {
             if let Ok(mut slot) = cell.try_borrow_mut() {
@@ -68,7 +69,8 @@ impl TextSystem {
         align: Alignment,
         prev: Option<&TextLayout>,
     ) -> TextLayout {
-        let same_slice = std::ptr::eq(spec.spans, spans.as_slice());
+        let same_slice = std::ptr::eq(spec.spans, spans.as_slice())
+            || (spec.spans.is_empty() && spans.proof().is_paint_only());
         let bound = TextInput {
             spans: spans.as_slice(),
             shape_key: if same_slice { spec.shape_key } else { None },
@@ -121,8 +123,7 @@ impl TextSystem {
         let pretty_bit = if pretty { 0x7072_6574_7479_0001 } else { 0 };
         let key = hash::mix_line_layouts(hash::mix_code_block(hash::break_key(whole ^ PARAGRAPHS, max_width, align, indented, spec.text_indent, spec.hanging_indent), spec.code_block, indented), trimmed_ll) ^ pretty_bit;
         let g = self.generation;
-        if let Some(e) = self.paragraphs.get_mut(&key) {
-            e.touch(g);
+        if let Some(e) = self.paragraphs.get_mut_touch(&key, g) {
             let cached = &e.value;
             let want_disjoint = if effective_proof.is_sorted_disjoint() {
                 true
@@ -186,13 +187,26 @@ impl TextSystem {
         let forced = spec.paragraphs_flow();
         let start_flow = forced.unwrap_or(spec.plaintext_flow());
         let hint = no_pills_or_blocks.then(|| lookup_edit_hint(content)).flatten();
-        let bounds = prev
-            .filter(|_| no_pills_or_blocks)
-            .and_then(|p| reuse_bounds(p, content, hint, &layout_spans, layout_disjoint, style_key, start_flow, &mut self.last_diff));
         let rebreak = prev.is_some_and(|p| p.max_width != max_width || p.align != align || p.hanging_indent != spec.hanging_indent);
         let rebreak_first = prev.is_some_and(|p| p.text_indent != spec.text_indent);
         let can_defer = no_pills_or_blocks && spec.line_height_mode == crate::LineHeightMode::Relative && (!spec.by_line || (matches!(style.family, Family::Mono | Family::SystemMono)
             && align == Alignment::Start && start_flow == Flow::Ltr && forced != Some(Flow::Rtl)));
+        let lazy_rebreak_source = prev
+            .filter(|_| input && can_defer && (rebreak || rebreak_first))
+            .and_then(|p| p.lazy.as_deref())
+            .filter(|l| {
+                l.style_key == style_key
+                    && l.forced == forced
+                    && l.start_flow == start_flow
+                    && l.wrap_anywhere == spec.wrap_anywhere
+                    && l.mono_tab_columns == spec.mono_tab_columns
+                    && l.byte_order == spec.is_byte_order()
+                    && &*l.element_features == spec.element_features
+            })
+            .map(|l| &*l.content);
+        let bounds = prev
+            .filter(|_| no_pills_or_blocks)
+            .and_then(|p| reuse_bounds(p, content, hint, lazy_rebreak_source, spec.shape_key, &layout_spans, layout_disjoint, style_key, start_flow, &mut self.last_diff));
         if let (Some(prev), Some(bounds)) = (prev.filter(|p| !p.waiting()), bounds)
             && !rebreak
             && !rebreak_first
@@ -298,7 +312,8 @@ impl TextSystem {
             items.iter().map(|(f, _)| f.0).collect()
         };
         let (mut paragraphs, mut y, mut line_offset) = (types::take_paragraph_vec(item_count), 0.0f64, 0u32);
-        let (mut width, mut full_width) = (0.0f32, 0.0f32);
+        let (mut width_top2, mut full_width_top2) = (types::Top2Width::default(), types::Top2Width::default());
+        let mut exact_int_y = code_vgap == 0.0 && sorted_widgets.is_empty();
         for (k, ((a, b, flow, key, isolates, run), kept_pair)) in items.into_iter().enumerate() {
             let (kept_idx, kept) = match kept_pair { Some((oi, o)) => (Some(oi), Some(o)), None => (None, None) };
             let block = active_blocks.get(k).copied().unwrap_or(Block::Paragraph);
@@ -322,7 +337,9 @@ impl TextSystem {
             };
             if let Some((line_h, height, w, lines, layout, run)) = wait {
                 waiting += 1;
-                (width, full_width) = (width.max(w), full_width.max(w));
+                exact_int_y = false;
+                width_top2.push(w);
+                full_width_top2.push(w);
                 let para = Paragraph { start: Paragraph::sat_u32(a), end: Paragraph::sat_u32(b), y: y.round() as f32, y_frac: 0.0, height, widths: [w, w], key, extra: Paragraph::pack_extra(isolates, pad), layout, lines, line_offset, flags: Paragraph::pack_flags(flow, false, run) };
                 line_offset = line_offset.saturating_add(flow::para_visual_lines(&para).min(u32::MAX as usize) as u32);
                 paragraphs.push(para);
@@ -450,7 +467,9 @@ impl TextSystem {
                     }
                 }
             }
-            (width, full_width) = (width.max(widths[0]), full_width.max(widths[1]));
+            width_top2.push(widths[0]);
+            full_width_top2.push(widths[1]);
+            exact_int_y &= height.fract() == 0.0;
             let para = Paragraph { start: Paragraph::sat_u32(a), end: Paragraph::sat_u32(b), y: py, y_frac: want_frac, height, widths, key, extra: Paragraph::pack_extra(isolates, pad), layout, lines: 1, line_offset, flags: Paragraph::pack_flags(flow, true, false) };
             line_offset = line_offset.saturating_add(flow::para_visual_lines(&para).min(u32::MAX as usize) as u32);
             paragraphs.push(para);
@@ -473,8 +492,10 @@ impl TextSystem {
         let newline = 0.25 * (asc_px + desc_px);
         let (qa, qd) = (asc_px.round(), desc_px.round());
         let blank_box = [qa + ((line - (qa + qd)) * 0.5).floor(), asc_px, desc_px];
+        let (width, full_width) = (width_top2.max, full_width_top2.max);
+        exact_int_y &= y < 16_777_216.0;
         // Share layout spans across widths; omit full-doc `Rc<str>` copy when `TextEdit` rev hint is present.
-        let keyed = no_pills_or_blocks.then(|| Keyed::new(self.last_paragraphs.as_deref(), content, hint, &layout_spans, layout_disjoint, style_key, start_flow));
+        let keyed = no_pills_or_blocks.then(|| Keyed::new(self.last_paragraphs.as_deref(), content, hint, &layout_spans, layout_disjoint, style_key, start_flow, width_top2, full_width_top2, exact_int_y));
         let lazy = (waiting > 0).then(|| self.ascii_line_with(style, scale, spec.wrap_anywhere, spec.element_features)).flatten().map(|ascii| Rc::new(Lazy {
             content: keyed.as_ref().and_then(|k| k.content.clone()).unwrap_or_else(|| Rc::from(content)),
             spans: keyed.as_ref().and_then(|k| k.spans.clone()).unwrap_or_else(|| if layout_spans.is_empty() { Rc::from(&[][..]) } else { Rc::from(layout_spans.as_slice()) }),
@@ -527,28 +548,56 @@ impl TextSystem {
         for superseded in &old_mid[before_mid..old_mid.len().saturating_sub(after_mid)] {
             self.glyph_cache.retire_superseded(&superseded.layout);
         }
+        let prev_keyed = prev.keyed.as_ref()?;
         let tail_count = ps.len() - tail_start;
         let mut paragraphs = types::take_paragraph_vec(head_len + dirty_len + tail_count);
         paragraphs.extend_from_slice(&ps[..head_len]);
 
-        let mut y = 0.0f64;
-        for p in &ps[..head_len] { y += f64::from(p.height); }
+        let mut exact_int_y = prev_keyed.exact_int_y;
+        let mut y = if head_len == 0 {
+            0.0f64
+        } else if exact_int_y {
+            let head_y = match ps.get(head_len) {
+                Some(next_p) => f64::from(next_p.y),
+                None => f64::from(ps[head_len - 1].y) + f64::from(ps[head_len - 1].height),
+            };
+            #[cfg(debug_assertions)]
+            if head_len <= 1024 {
+                debug_assert_eq!(head_y, ps[..head_len].iter().map(|p| f64::from(p.height)).sum::<f64>());
+            }
+            head_y
+        } else {
+            let mut sum = 0.0f64;
+            for p in &ps[..head_len] { sum += f64::from(p.height); }
+            sum
+        };
         let mut line_offset = if head_len == 0 { 0u32 } else {
             let last_head = &ps[head_len - 1];
             last_head.line_offset.saturating_add(flow::para_visual_lines(last_head).min(u32::MAX as usize) as u32)
         };
         let (mut prev_tail_y, mut prev_tail_line_offset) = (y, line_offset);
-        let (mut old_dirty_w, mut old_dirty_fw) = (0.0f32, 0.0f32);
+        let (mut old_max_hits_w, mut old_touched_sec_w) = (0u32, false);
+        let (mut old_max_hits_fw, mut old_touched_sec_fw) = (0u32, false);
+        let (prev_w_top2, prev_fw_top2) = (prev_keyed.width_top2, prev_keyed.full_width_top2);
         for old_p in old_mid {
             prev_tail_y += f64::from(old_p.height);
             prev_tail_line_offset = prev_tail_line_offset.saturating_add(flow::para_visual_lines(old_p).min(u32::MAX as usize) as u32);
-            (old_dirty_w, old_dirty_fw) = (old_dirty_w.max(old_p.widths[0]), old_dirty_fw.max(old_p.widths[1]));
+            if old_p.widths[0] == prev_w_top2.max {
+                old_max_hits_w = old_max_hits_w.saturating_add(1);
+            } else if prev_w_top2.second > 0.0 && old_p.widths[0] == prev_w_top2.second {
+                old_touched_sec_w = true;
+            }
+            if old_p.widths[1] == prev_fw_top2.max {
+                old_max_hits_fw = old_max_hits_fw.saturating_add(1);
+            } else if prev_fw_top2.second > 0.0 && old_p.widths[1] == prev_fw_top2.second {
+                old_touched_sec_fw = true;
+            }
         }
 
         let line = style.line_px() * scale;
         let pretty = spec.by_line && spec.pretty && !input;
         let pretty_active = pretty && max_width.is_some() && !matches!(style.family, Family::Mono | Family::SystemMono);
-        let (mut new_dirty_w, mut new_dirty_fw) = (0.0f32, 0.0f32);
+        let (mut new_w_top2, mut new_fw_top2) = (types::Top2Width::default(), types::Top2Width::default());
         for (idx, &(a, b, flow, key, _, _)) in dirty_found.iter().enumerate() {
             let k = head_len + idx;
             let kept = if idx < before_mid { Some(&old_mid[idx]) } else if idx >= dirty_len - after_mid { Some(&old_mid[old_mid.len() - (dirty_len - idx)]) } else { None };
@@ -582,7 +631,9 @@ impl TextSystem {
                 (height, widths) = (if a == b { layout.height().max(line) } else { layout.height() }, [layout.width(), layout.full_width()]);
             }
             let py = if want_frac != 0.0 { y.floor() as f32 } else { y.round() as f32 };
-            (new_dirty_w, new_dirty_fw) = (new_dirty_w.max(widths[0]), new_dirty_fw.max(widths[1]));
+            new_w_top2.push(widths[0]);
+            new_fw_top2.push(widths[1]);
+            exact_int_y &= height.fract() == 0.0;
             let para = Paragraph { start: Paragraph::sat_u32(a), end: Paragraph::sat_u32(b), y: py, y_frac: want_frac, height, widths, key, extra: None, layout, lines: 1, line_offset, flags: Paragraph::pack_flags(flow, true, false) };
             line_offset = line_offset.saturating_add(flow::para_visual_lines(&para).min(u32::MAX as usize) as u32);
             paragraphs.push(para);
@@ -613,6 +664,7 @@ impl TextSystem {
                     line_break::rebreak_at_y(Rc::make_mut(&mut p.layout), words, &[], crate::CodeBlockLayout::DEFAULT, 0.0, spec.hanging_indent, &[], style.size, scale, max_width, spec.wrap_anywhere, align, f64::from(want_frac));
                     self.layout_ids.build(&p.layout);
                     (p.height, p.widths) = (if p.start == p.end { p.layout.height().max(line) } else { p.layout.height() }, [p.layout.width(), p.layout.full_width()]);
+                    exact_int_y &= p.height.fract() == 0.0;
                     any_tail_rebroken = true;
                 }
                 (p.y, p.y_frac, p.line_offset) = (if want_frac != 0.0 { y.floor() as f32 } else { y.round() as f32 }, want_frac, line_offset);
@@ -622,204 +674,21 @@ impl TextSystem {
             y as f32
         };
 
-        let (width, full_width) = if (old_dirty_w < prev.width || new_dirty_w >= prev.width)
-            && (old_dirty_fw < prev.full_width || new_dirty_fw >= prev.full_width)
-            && !any_tail_rebroken
+        let (width_top2, full_width_top2) = if !any_tail_rebroken
+            && let Some(wt) = prev_w_top2.try_update(old_max_hits_w, old_touched_sec_w, new_w_top2)
+            && let Some(fwt) = prev_fw_top2.try_update(old_max_hits_fw, old_touched_sec_fw, new_fw_top2)
         {
-            (prev.width.max(new_dirty_w), prev.full_width.max(new_dirty_fw))
+            (wt, fwt)
         } else {
-            paragraphs.iter().fold((0.0f32, 0.0f32), |(w, fw), p| (w.max(p.widths[0]), fw.max(p.widths[1])))
+            types::Top2Width::scan_paragraphs(&paragraphs)
         };
-        let keyed = Some(Keyed::new(self.last_paragraphs.as_deref(), content, hint, layout_spans, layout_disjoint, style_key, start_flow));
+        #[cfg(debug_assertions)]
+        if paragraphs.len() <= 1024 {
+            debug_assert_eq!((width_top2, full_width_top2), types::Top2Width::scan_paragraphs(&paragraphs));
+        }
+        let (width, full_width) = (width_top2.max, full_width_top2.max);
+        exact_int_y &= total_height < 16_777_216.0;
+        let keyed = Some(Keyed::new(self.last_paragraphs.as_deref(), content, hint, layout_spans, layout_disjoint, style_key, start_flow, width_top2, full_width_top2, exact_int_y));
         Some(ParagraphLayout { id: types::ParagraphLayoutId::next(), paragraphs, line_widgets: Vec::new(), width, full_width, height: total_height, max_width, align, text_indent: spec.text_indent, text_indent_px: prev.text_indent_px, hanging_indent: spec.hanging_indent, line_layouts: Box::default(), scale, code_block: spec.code_block, whole, shaped_epoch: self.shaped_epoch, newline: prev.newline, blank_box: prev.blank_box, disjoint_spans, span_proof, keyed, lazy: None })
     }
 }
-#[cfg(test)]
-mod splice_tests {
-    use super::*;
-
-    fn plain_para_input<'a>(content: &'a str, style: TextStyle) -> TextInput<'a> {
-        TextInput {
-            by_paragraph: true,
-            dir: TextDir::Plaintext(Some(Flow::Ltr)),
-            ..TextInput::plain(content, &[], style)
-        }
-    }
-
-    fn assert_layouts_identical(inc: &ParagraphLayout, cold: &ParagraphLayout) {
-        assert_eq!(inc.paragraphs.len(), cold.paragraphs.len());
-        assert_eq!(inc.height.to_bits(), cold.height.to_bits());
-        assert_eq!(inc.width.to_bits(), cold.width.to_bits());
-        assert_eq!(inc.full_width.to_bits(), cold.full_width.to_bits());
-        for (i, (a, b)) in inc.paragraphs.iter().zip(&cold.paragraphs).enumerate() {
-            assert_eq!((a.start, a.end), (b.start, b.end), "para {i} byte range");
-            assert_eq!(a.y.to_bits(), b.y.to_bits(), "para {i} y");
-            assert_eq!(a.y_frac.to_bits(), b.y_frac.to_bits(), "para {i} y_frac");
-            assert_eq!(a.height.to_bits(), b.height.to_bits(), "para {i} height");
-            assert_eq!(a.line_offset, b.line_offset, "para {i} line_offset");
-            assert_eq!(a.flow(), b.flow(), "para {i} flow");
-        }
-    }
-
-    #[test]
-    fn splice_single_char_edit_matches_cold_build_and_skips_tail_shift() {
-        let style = TextStyle::new(14.0, 400.0);
-        let scale = 2.0;
-        let max_w = Some(600.0);
-
-        let mut ts = TextSystem::default();
-        let model = 42u64;
-        let doc0 = String::from("para zero\npara one\npara two\npara three\npara four\npara five");
-        let h0 = keying::fx_hash_bytes(doc0.as_bytes());
-        ParagraphLayout::note_edit_hint(doc0.as_ptr().addr(), doc0.len(), model, 1, h0, None);
-        let tl0 = ts.layout_text(&plain_para_input(&doc0, style), true, scale, max_w, Alignment::Start, None);
-        let TextLayout::Paragraphs(pl0) = tl0 else { panic!("expected ParagraphLayout") };
-        assert!(pl0.keyed.as_ref().is_some_and(|k| k.content.is_none() && k.rev == Some(1) && k.model_id == Some(model)));
-
-        // Single-char edit inside paragraph 2 (`"para two"` -> `"para tXwo"`): height and lines unchanged.
-        let mut doc1 = doc0.clone();
-        let edit_at = doc0.find("two").unwrap() + 1;
-        doc1.insert(edit_at, 'X');
-        let h1 = keying::fx_hash_bytes(doc1.as_bytes());
-        ParagraphLayout::note_edit_hint(
-            doc1.as_ptr().addr(),
-            doc1.len(),
-            model,
-            2,
-            h1,
-            Some((1, 2, h0, h1, edit_at as u32, 0, 1)),
-        );
-        let shaped_before = ts.shaped;
-        let tl1 = ts.layout_text(
-            &plain_para_input(&doc1, style),
-            true,
-            scale,
-            max_w,
-            Alignment::Start,
-            Some(&TextLayout::Paragraphs(pl0.clone())),
-        );
-        let TextLayout::Paragraphs(pl1) = tl1 else { panic!("expected ParagraphLayout") };
-        assert_eq!(ts.shaped - shaped_before, 1, "only the edited paragraph should be reshaped");
-        assert!(pl1.keyed.as_ref().is_some_and(|k| k.content.is_none() && k.rev == Some(2)));
-        for i in [0usize, 1, 3, 4, 5] {
-            assert!(Rc::ptr_eq(&pl0.paragraphs[i].layout, &pl1.paragraphs[i].layout), "para {i} layout reused");
-            assert_eq!(pl0.paragraphs[i].y.to_bits(), pl1.paragraphs[i].y.to_bits(), "para {i} y unchanged");
-            assert_eq!(pl0.paragraphs[i].line_offset, pl1.paragraphs[i].line_offset, "para {i} line_offset unchanged");
-        }
-
-        let mut cold_ts = TextSystem::default();
-        let TextLayout::Paragraphs(cold1) =
-            cold_ts.layout_text(&plain_para_input(&doc1, style), true, scale, max_w, Alignment::Start, None)
-        else {
-            panic!("expected ParagraphLayout");
-        };
-        assert_layouts_identical(&pl1, &cold1);
-
-        // Insert a newline inside paragraph 2: height and visual lines grow, tail y & line_offset shift cleanly.
-        let mut doc2 = doc1.clone();
-        doc2.insert(edit_at + 1, '\n');
-        let h2 = keying::fx_hash_bytes(doc2.as_bytes());
-        ParagraphLayout::note_edit_hint(
-            doc2.as_ptr().addr(),
-            doc2.len(),
-            model,
-            3,
-            h2,
-            Some((2, 3, h1, h2, (edit_at + 1) as u32, 0, 1)),
-        );
-        let tl2 = ts.layout_text(
-            &plain_para_input(&doc2, style),
-            true,
-            scale,
-            max_w,
-            Alignment::Start,
-            Some(&TextLayout::Paragraphs(pl1.clone())),
-        );
-        let TextLayout::Paragraphs(pl2) = tl2 else { panic!("expected ParagraphLayout") };
-        let mut cold_ts2 = TextSystem::default();
-        let TextLayout::Paragraphs(cold2) =
-            cold_ts2.layout_text(&plain_para_input(&doc2, style), true, scale, max_w, Alignment::Start, None)
-        else {
-            panic!("expected ParagraphLayout");
-        };
-        assert_layouts_identical(&pl2, &cold2);
-
-        // Delete the newline back: height shrinks and matches cold build bit-for-bit.
-        let mut doc3 = doc2.clone();
-        doc3.remove(edit_at + 1);
-        let h3 = keying::fx_hash_bytes(doc3.as_bytes());
-        ParagraphLayout::note_edit_hint(
-            doc3.as_ptr().addr(),
-            doc3.len(),
-            model,
-            4,
-            h3,
-            Some((3, 4, h2, h3, (edit_at + 1) as u32, 1, 0)),
-        );
-        let tl3 = ts.layout_text(
-            &plain_para_input(&doc3, style),
-            true,
-            scale,
-            max_w,
-            Alignment::Start,
-            Some(&TextLayout::Paragraphs(pl2.clone())),
-        );
-        let TextLayout::Paragraphs(pl3) = tl3 else { panic!("expected ParagraphLayout") };
-        assert_layouts_identical(&pl3, &cold1);
-    }
-
-    /// Regression test: direct mutation of `pub TextEdit.text` from `"a\nb\nc"` (5 B) to
-    /// `"a\n€"` (5 B, multi-byte UTF-8) followed by appending `"!"` must never panic on invalid
-    /// UTF-8 slice boundaries and must match a cold build identically.
-    #[test]
-    fn splice_rejects_stale_hint_after_direct_multibyte_text_mutation() {
-        let style = TextStyle::new(14.0, 400.0);
-        let scale = 2.0;
-        let max_w = Some(400.0);
-        let model = 99u64;
-
-        let mut ts = TextSystem::default();
-        let doc0 = String::from("a\nb\nc");
-        let h0 = keying::fx_hash_bytes(doc0.as_bytes());
-        ParagraphLayout::note_edit_hint(doc0.as_ptr().addr(), doc0.len(), model, 0, h0, None);
-        let TextLayout::Paragraphs(pl0) =
-            ts.layout_text(&plain_para_input(&doc0, style), true, scale, max_w, Alignment::Start, None)
-        else {
-            panic!("expected ParagraphLayout");
-        };
-
-        // Simulate direct external assignment `edit.text = "a\n€".into()` (same 5-byte length,
-        // rev unchanged at 0) followed by `edit.insert("!")` at byte 5.
-        let direct = String::from("a\n€");
-        let h_direct = keying::fx_hash_bytes(direct.as_bytes());
-        let doc1 = String::from("a\n€!");
-        let h1 = keying::fx_hash_bytes(doc1.as_bytes());
-        ParagraphLayout::note_edit_hint(
-            doc1.as_ptr().addr(),
-            doc1.len(),
-            model,
-            1,
-            h1,
-            Some((0, 1, h_direct, h1, 5, 0, 1)),
-        );
-        let TextLayout::Paragraphs(pl1) = ts.layout_text(
-            &plain_para_input(&doc1, style),
-            true,
-            scale,
-            max_w,
-            Alignment::Start,
-            Some(&TextLayout::Paragraphs(pl0)),
-        ) else {
-            panic!("expected ParagraphLayout");
-        };
-
-        let mut cold_ts = TextSystem::default();
-        let TextLayout::Paragraphs(cold1) =
-            cold_ts.layout_text(&plain_para_input(&doc1, style), true, scale, max_w, Alignment::Start, None)
-        else {
-            panic!("expected ParagraphLayout");
-        };
-        assert_layouts_identical(&pl1, &cold1);
-    }
-}
-

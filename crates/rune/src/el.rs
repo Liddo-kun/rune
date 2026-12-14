@@ -63,7 +63,7 @@ pub fn text(content: impl IntoTextStr) -> El {
 pub(crate) fn text_inner(content: TextStr) -> El {
     let mut e = base(FlexDirection::Row);
     e.role = RoleTag::TEXT;
-    e.text = Some(crate::cold::SharedBox::new(TextSpec::new(content)));
+    e.text = Some(pool::alloc_text_spec(content));
     e
 }
 mod text_spec;
@@ -129,7 +129,7 @@ pub(crate) use selection_scope::{apply_selection_off, freeze_selected, selection
 pub use selection_style::{CaretStyle, SelectionStyle};
 pub use shader::{ElementShader, MAX_SHADER_TEXTURES, MAX_SHADER_UNIFORM_BYTES, MAX_SHADER_UNIFORM_FLOATS, ShaderPending, ShaderSpec, ShaderStatus, ShaderUniforms};
 pub(crate) use sticky::{Sticky, StickyEdge};
-pub(crate) use text_spec::{Elide, Extract, InlineAnchor, LinkIds, StyleRef, TextCold, TextDir, TextDirEvent, TextFlags, TextRare, TrailingLastLine, sort_dedup_a11y_replacements, spans_already_flat, step_text_dir, wipe_links, wipe_string};
+pub(crate) use text_spec::{Elide, Extract, InlineAnchor, LinkIds, TextCold, TextDir, TextDirEvent, TextFlags, TextRare, TrailingLastLine, sort_dedup_a11y_replacements, spans_already_flat, step_text_dir, wipe_links, wipe_string};
 pub use text_spec::{InlineTextStr, IntoTextStr, LineFill, RevealUnit, SealedSpanProof, SharedSpans, TextAnchor, TextPath, TextShadow, TextSpec, TextStr, TextStroke};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tx::PreparedRequest;
@@ -171,7 +171,7 @@ pub use visuals::{DotCycle, DotCycleDot, Outline, RadialRadius, ScaleMode, Scree
 pub fn positioned_text(text: &crate::text::PositionedText) -> El {
     let mut e = base(FlexDirection::Row);
     e.role = RoleTag::TEXT;
-    e.text = Some(crate::cold::SharedBox::new(TextSpec::new_positioned(text.clone())));
+    e.text = Some(pool::alloc_text_spec_box(TextSpec::new_positioned(text.clone())));
     e
 }
 
@@ -568,6 +568,7 @@ pub fn icon(i: impl Into<IconSource>, size: f32) -> El {
 }
 
 fn icon_inner(source: IconSource, size: f32) -> El {
+    crate::runtime::hooks::register_icon();
     let size = match &source {
         IconSource::Static(ic) => crate::text::icon::swapped_size(ic, size),
         IconSource::Dynamic(_) => size,
@@ -746,7 +747,7 @@ impl El {
     #[cfg_attr(debug_assertions, track_caller)]
     #[inline]
     pub fn set_key(&mut self, key: impl crate::memo::IntoMemoKey) -> &mut Self {
-        self.key.set_rc(key.into_rc_str());
+        self.key.set_from_memo_key(key);
         self
     }
     /// The explicit key set by [`El::key`] or [`El::set_key`], or `None` if none was set.
@@ -767,7 +768,7 @@ impl El {
     pub fn push_child(&mut self, child: El) -> &mut Self {
         self.flags.set(ElFlags::MEMO_EXTENDED, self.cold.has_memo());
         self.flags.propagate_from(child.flags);
-        self.children.push(child);
+        pool::push_child(&mut self.children, child);
         self
     }
     #[inline]
@@ -780,7 +781,7 @@ impl El {
     pub fn extend_children(&mut self, children: impl IntoIterator<Item = El>) -> &mut Self {
         self.flags.set(ElFlags::MEMO_EXTENDED, self.cold.has_memo());
         let start = self.children.len();
-        self.children.extend(children);
+        pool::extend_children(&mut self.children, children);
         for child in &self.children[start..] {
             self.flags.propagate_from(child.flags);
         }
@@ -788,7 +789,13 @@ impl El {
     }
 }
 
+pub(crate) mod pool;
+
+#[cfg(test)]
+pub(crate) use text_spec::StyleRef;
 #[cfg(test)]
 mod chain_tests;
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod pool_tests;

@@ -101,7 +101,7 @@ impl RuntimeCore {
                 pinh.opacity *= shown;
                 pinh.paint_opacity *= shown;
             }
-            scroll_pose::apply_row_dy(&mut pinh, &mut pcold_buf, &self.paint, self.paint.row_dy_at(i), self.virtual_growth_origin(i), self.virtual_child_sub_err(i), s);
+            self.apply_row_pose(i, &mut pinh, &mut pcold_buf, s);
             if let Some(a) = self.tree.nodes[i].above.as_ref() {
                 if let Some(j) = anchor_index_live_in(&self.tree.nodes, self.tree.key_index_for(&self.tree.nodes, self.commit.commit_gen()), i, a, |idx| self.subtree_exiting(idx)) {
                     let mut pc = pcold_buf.unwrap_or_else(|| *self.paint.inh_cold_of(&pinh));
@@ -125,10 +125,11 @@ impl RuntimeCore {
             } else {
                 1.0
             };
-            let fallback_baked = if self.tree.has_retained_layer {
-                self.maybe_prepare_retained_fallback_paint(i, s, &mut pinh, &mut pcold_buf)
-            } else { None };
-            if fallback_baked.is_none() && let Some(len) = self.keep_or_paint(i, &pinh, pinh_clips, pcold_buf.as_ref(), &mut glyph_count) {
+            let fallback_baked = self.tree.has_retained_layer.then(|| self.maybe_prepare_retained_fallback_paint(i, s, &mut pinh, &mut pcold_buf)).flatten();
+            if fallback_baked.is_none()
+                && let Some(len) = self.keep_or_paint(i, &pinh, pinh_clips, pcold_buf.as_ref(), &mut glyph_count)
+                    .or_else(|| self.try_skip_offscreen_subtree(i, &pinh, pinh_clips, pcold_buf.as_ref(), parent_cold, parent_clip_id, vp, s, tree_order))
+            {
                 skip_to = paint_index + len;
                 continue;
             }
@@ -540,9 +541,9 @@ impl RuntimeCore {
             };
             if snaps && unscaled && !snap_disabled && snap_layer == 0 && !is_flight && n.above.is_none()
                 && size_frac[1].is_none() && !press_gliding && frac_rest_edges.is_none()
-                && let Some(b) = scroll_pose::growth_row_snapped_bottom(
-                    &self.scene, n.id, masked_pose.map(|mp| mp.exact), rest, presented_y, r_paint_exact[3],
-                    row_h, if self.is_exiting(n.id) { 0.0 } else { n.local.h }, off_d_rest[1], &pinh, &pcold, rigid[1], s,
+                && let Some(b) = self.growth_row_snapped_bottom_for(
+                    i, masked_pose.map(|mp| mp.exact), rest, presented_y, r_paint_exact[3],
+                    row_h, off_d_rest[1], &pinh, &pcold, rigid[1], s,
                 )
             {
                 r[3] = b;
@@ -716,7 +717,7 @@ impl RuntimeCore {
             debug_assert!(!pinh.anchor_hidden(), "anchored overlay {:?} reached paint without a resolved anchor", n.path);
             // Unpulled out of sight, a video still counts, so a scroll across a clip edge doesn't commit.
             #[cfg(feature = "media")]
-            if !painted && let Some((surface, _)) = &n.vis.surface { video_signature = crate::video::fold_unpulled(video_signature, surface); }
+            if !painted && let Some((surface, _)) = &n.vis.surface { video_signature = crate::runtime::hooks::fold_unpulled_video(video_signature, surface); }
             self.paint.node_animated_icon = false;
             self.paint.node_image = paint_keep::NodeImage::None;
             let un_snapped_offset = n.vis.offset != [0.0; 2] && !own_offset_snapped && !no_off_snap;

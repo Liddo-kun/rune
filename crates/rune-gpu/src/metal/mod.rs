@@ -122,7 +122,7 @@ mod store;
 #[cfg(test)]
 mod store_tests;
 mod submit;
-mod surface;
+pub(crate) mod surface;
 #[cfg(all(test, target_os = "macos"))]
 mod surface_tests;
 #[cfg(test)]
@@ -534,6 +534,7 @@ pub fn edr_metadata_available() -> bool {
 pub fn set_edr_metadata(surface: &wgpu::Surface<'_>, metadata: Option<EdrMetadata>) -> bool {
     surface::set_edr_metadata(surface, metadata.as_ref())
 }
+pub use surface::set_surface_frame_latency;
 
 pub use crate::MetalTimeoutReason;
 

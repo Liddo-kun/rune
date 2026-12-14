@@ -91,6 +91,7 @@ pub(super) trait AndroidPage {
         #[cfg(target_os = "android")] gpu: Option<&crate::render::Gpu>,
         action: super::memory::TrimMemoryAction,
     ) -> bool;
+    #[cfg(target_os = "android")]
     fn notify_clock_change(&mut self, kind: crate::ClockChangeKind);
     // UPSTREAM-DIVERGENCE: polls an initialized page while the activity is backgrounded.
     fn hidden_wake(&mut self) -> Option<f64>;
@@ -379,6 +380,7 @@ impl<S: 'static> AndroidPage for TypedPage<S> {
         )
     }
 
+    #[cfg(target_os = "android")]
     fn notify_clock_change(&mut self, kind: crate::ClockChangeKind) {
         self.notify_clock_change_inner(kind);
     }

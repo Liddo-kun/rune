@@ -159,9 +159,10 @@ impl RuntimeCore {
         self.sync_presented_scroll_chrome_for_input();
         let modified_target = self.modified_press_target(x, y);
         let target = self.primary_target(x, y).filter(|&ti| {
-            !(modified_target.is_none()
-                && crate::edit::held(self.kbd.held_mods, self.kbd.key_platform) != 0
-                && self.top_hit(x, y).is_some_and(|top| !self.node_holds(ti, top)))
+            !self.node_disabled(ti)
+                && !(modified_target.is_none()
+                    && crate::edit::held(self.kbd.held_mods, self.kbd.key_platform) != 0
+                    && self.top_hit(x, y).is_some_and(|top| !self.node_holds(ti, top)))
         });
         if !touch {
             let defer_ime_to_input_down = modified_target.is_none()
@@ -666,6 +667,7 @@ impl RuntimeCore {
     /// Delivers `false` to any already-notified `El::on_pressing_change` observer while the leaving
     /// playground stage's state is still alive, and discards any un-notified observer so queued
     /// `PressingChange` actions from the leaving stage cannot fire on the next stage.
+    #[cfg(any(feature = "devtools", debug_assertions, test))]
     pub(in crate::runtime) fn finish_pressing_for_stage(&mut self, app: &mut dyn AppDriver) {
         let mut calls: Vec<(crate::el::WindowFocusFn, bool)> = Vec::new();
         let gone_list = self.pointer.take_all_pressing_gone();

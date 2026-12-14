@@ -44,16 +44,20 @@ pub(in crate::runtime) struct CyclePaint {
     pub(in crate::runtime::paint) caret_pulse: Option<CaretPulseSlot>,
     /// Precomputed at slot record time: true if any recorded `El::cycle` slot (or its descendants)
     /// carries a `key` or `trace_name`, so `loop_step` avoids per-step tree scans with `Rewind`.
+    #[cfg_attr(not(any(feature = "devtools", debug_assertions, test)), allow(dead_code))]
     pub(super) has_keyed_cycle: bool,
     /// True if any keyed `El::cycle` slot (or keyed descendant) has a non-unit opacity factor
     /// (`opacity_scale != 1.0`), so active `Rewind` falls back to avoid 1-ULP quantization drift.
+    #[cfg_attr(not(any(feature = "devtools", debug_assertions, test)), allow(dead_code))]
     pub(super) has_inexact_rewind_cycle: bool,
     /// True if a step spliced a passive `El::shape_with_rev` revision in place: the instances keep
     /// the last paint's indices, but a retained texture still holds the old revision's pixels.
     pub(super) shape_spliced: bool,
     pub(super) quiet_patched: Vec<u32>,
     pub(in crate::runtime) ambient_period: Option<f64>,
+    #[cfg(any(feature = "devtools", debug_assertions, test))]
     pub(super) rewind_changed: Vec<usize>,
+    #[cfg(any(feature = "devtools", debug_assertions, test))]
     pub(super) rewind_deltas: Vec<(u64, crate::rewind::Q, bool)>,
     mixed: bool,
     pub(super) retained_conflict: bool,
@@ -321,6 +325,7 @@ impl Slot {
         }
     }
 
+    #[cfg_attr(not(any(feature = "devtools", debug_assertions, test)), allow(dead_code))]
     fn push_rewind_nodes(&self, nodes: &[Node], out: &mut Vec<usize>) {
         if !self.has_rewind_target {
             return;
@@ -338,48 +343,27 @@ impl Slot {
     }
 }
 
-/// Recorded smooth-pulsing caret slot (`CaretStyle::pulse`, `AnimSource::CARET_PULSE`) so
-/// `loop_step` patches only the emitted caret `KIND_RECT` instance(s) in place.
+/// Blink mode tracked by [`CaretPulseSlot`]: continuous cosine pulse (`CaretStyle::pulse`) or
+/// discrete on/off hard blink (`BlinkMode::Hard`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::runtime::paint) enum CaretSlotMode {
+    Pulse { started: f64, period: f64 },
+    Hard { started: f64, timing: crate::platform::caret_blink::CaretBlinkTiming },
+}
+
+/// Recorded animated or hard-blinking caret slot so `loop_step` and `try_patch_quiet_loops`
+/// patch only the emitted caret `KIND_RECT` instance(s) in place with constant `instances.len()`.
 pub(in crate::runtime::paint) struct CaretPulseSlot {
     pub(in crate::runtime::paint) node: usize,
     pub(in crate::runtime::paint) node_id: NodeId,
     pub(in crate::runtime::paint) target: crate::runtime::selection::blink::CaretFingerprint,
-    pub(in crate::runtime::paint) started: f64,
-    pub(in crate::runtime::paint) period: f64,
+    pub(in crate::runtime::paint) mode: CaretSlotMode,
     pub(in crate::runtime::paint) ink: Color,
     pub(in crate::runtime::paint) opacity: f32,
     pub(in crate::runtime::paint) srgb: bool,
     pub(in crate::runtime::paint) fold_scale: f32,
     pub(in crate::runtime::paint) rects: Vec<(usize, [f32; 4])>,
     pub(in crate::runtime::paint) invalidated_keep: bool,
-}
-
-impl CaretPulseSlot {
-    #[inline]
-    pub(super) fn holds(&self, instances: &[Instance]) -> bool {
-        !self.rects.is_empty()
-            && self.rects.iter().all(|&(at, rect)| {
-                instances.get(at).is_some_and(|q| q.rect == rect && q.params[1] == KIND_RECT)
-            })
-    }
-
-    #[inline]
-    pub(super) fn fill_for(&self, alpha: f32) -> [f32; 4] {
-        let cc = blend::premul(self.ink, self.opacity * alpha, self.srgb);
-        if self.fold_scale == 1.0 { cc } else { cc.map(|c| c * self.fold_scale) }
-    }
-
-    #[inline]
-    pub(super) fn apply_fill(&self, fill: [f32; 4], instances: &mut [Instance]) {
-        for &(at, _) in &self.rects {
-            instances[at].fill = fill;
-        }
-    }
-
-    #[inline]
-    pub(super) fn push_indices(&self, out: &mut Vec<u32>) {
-        out.extend(self.rects.iter().map(|&(at, _)| at as u32));
-    }
 }
 
 struct RotationSlot {
@@ -453,8 +437,8 @@ impl CyclePaint {
         shrink_vec(&mut self.scrolls, 8);
         if let Some(cp) = self.caret_pulse.as_mut() { shrink_vec(&mut cp.rects, 2); }
         shrink_vec(&mut self.quiet_patched, 16);
-        shrink_vec(&mut self.rewind_changed, 16);
-        shrink_vec(&mut self.rewind_deltas, 16);
+        #[cfg(any(feature = "devtools", debug_assertions, test))]
+        { shrink_vec(&mut self.rewind_changed, 16); shrink_vec(&mut self.rewind_deltas, 16); }
         shrink_vec(&mut self.anchors, 16);
         shrink_vec(&mut self.next_anchors, 16);
         if let Some(check) = self.check.as_mut() { shrink_vec(check, 64); }
@@ -493,8 +477,8 @@ impl CyclePaint {
         self.has_inexact_rewind_cycle = false;
         self.shape_spliced = false;
         self.quiet_patched.clear();
-        self.rewind_changed.clear();
-        self.rewind_deltas.clear();
+        #[cfg(any(feature = "devtools", debug_assertions, test))]
+        { self.rewind_changed.clear(); self.rewind_deltas.clear(); }
         self.mixed = false;
         self.retained_conflict = false;
         self.retained_capture_counts = [0; 6];
