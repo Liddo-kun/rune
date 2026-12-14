@@ -6,7 +6,10 @@ mod channels;
 mod exits;
 mod finalize;
 mod growth;
-pub(in crate::runtime) use growth::nested::compute_nested_growth_deficit;
+pub(in crate::runtime) use growth::nested::{
+    compute_nested_growth_deficit, mark_growth_shifted_siblings, node_stacks_forward_vertically,
+    node_stacks_vertically,
+};
 pub(in crate::runtime::commit) use growth::{resolve_margin_len, resolve_stack_margins};
 mod keep_epoch;
 pub(in crate::runtime) mod scan;
@@ -24,7 +27,7 @@ impl RuntimeCore {
     /// state (or latched a follow-up focus request), so `commit` can reflect it in the same frame.
     pub(in crate::runtime) fn apply(&mut self, app: &mut dyn AppDriver, measured: Measured, tx: &Tx) -> bool {
         let _apply_time = crate::frame::profile::Scope::new(crate::frame::profile::Phase::Apply);
-        let Measured { kind, layout: taffy, mut nodes, reduced_motion, time_scale, defaults, titlebar, caret_read, window_size_read, wm_state_read, primary_pointer_read, edr_headroom_read, shader_status_reads, network_status_read, clock_generation_read, view_wall_wake, app_drag_read, memo_flattened, memo_reused, above_fit_styles, root_authored_height, retained_rebuilt, retained_region_reads, eager_scroll_culls, #[cfg(debug_assertions)] retained_snapshots, .. } = measured;
+        let Measured { kind, layout: taffy, mut nodes, reduced_motion, time_scale, defaults, titlebar, caret_read, window_size_read, wm_state_read, primary_pointer_read, edr_headroom_read, shader_status_reads, network_status_read, clock_generation_read, view_wall_wake, app_drag_read, memo_flattened, memo_reused, above_fit_styles, root_authored_height, carried_non_reused, retained_rebuilt, retained_region_reads, eager_scroll_culls, #[cfg(debug_assertions)] retained_snapshots, .. } = measured;
         let rebound_press = self.rebound_press_path(&nodes);
         let unfroze_ids = std::mem::take(&mut self.edit.selectable.unfroze_ids);
         self.commit.defaults = defaults;
@@ -232,6 +235,9 @@ impl RuntimeCore {
         if first && !tracing && nodes.len() >= 64 {
             self.scene.reserve_resting(nodes.len());
         }
+        let growth_shifted = mark_growth_shifted_siblings(
+            &next_summary.growth, &nodes, &taffy, &self.commit.virtuals, &self.motion, |nid| self.is_exiting(nid),
+        );
         let mut live_row = None;
         let mut i = 0usize;
         while i < nodes.len() {
@@ -461,6 +467,8 @@ impl RuntimeCore {
                     }
                 } else if layout_instant || follows_window {
                     LayoutAnim::INSTANT
+                } else if growth_shifted.get(i).copied().unwrap_or(false) {
+                    LayoutAnim::axes(frame_motion.unwrap_or(anim_l), Anim::INSTANT)
                 } else if let Some(anim) = frame_motion {
                     LayoutAnim::new(anim)
                 } else {
@@ -711,6 +719,7 @@ impl RuntimeCore {
                 memo_reused,
                 above_fit_styles,
                 root_authored_height,
+                carried_non_reused,
                 retained_rebuilt,
                 retained_region_reads,
                 eager_scroll_culls,

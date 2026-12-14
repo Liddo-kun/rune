@@ -4,13 +4,15 @@ use super::{ColorGamut, Decoded, ImageError, Mip, MipChain};
 
 mod area;
 mod halve;
+mod precise;
 mod srgb;
 
+pub use area::downsample_rgba;
 use area::{downsample_area_alive, downsample_rgba_alive};
 #[allow(unused_imports)]
 pub(crate) use area::{
     AxisWeights, accum_vert_opaque, accum_vert_rgba, emit_opaque_row, emit_rgba_row,
-    horiz_opaque_rgb, horiz_opaque_rgba, horiz_rgba,
+    horiz_opaque_rgb, horiz_opaque_rgba, horiz_rgba, validate_downsample_rgba,
 };
 use halve::downsample_mip_rows;
 use srgb::SRGB;
@@ -36,6 +38,12 @@ impl ResizeTarget {
             fit: crate::place::SurfaceFit::Fit,
             preserve_intrinsic: false,
         }
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub(crate) const fn contain(width: u32, height: u32) -> Self {
+        Self { width, height, fit: crate::place::SurfaceFit::Fit, preserve_intrinsic: false }
     }
 
     #[inline]
@@ -312,7 +320,7 @@ pub(crate) fn resized_dimensions(
 
 /// Validates straight-alpha RGBA8 `bytes` and resamples them in linear-premultiplied light to
 /// `(nw, nh)`. Returns `bytes` unchanged when `(nw, nh) == (w, h)`.
-pub fn downsample_rgba_to(
+pub(crate) fn downsample_rgba_to(
     w: u32,
     h: u32,
     bytes: Vec<u8>,
@@ -358,7 +366,7 @@ pub(crate) fn downsample_rgba_to_with_max_source_alive(
     if (nw, nh) == (w, h) {
         return Some(Ok((w, h, bytes)));
     }
-    downsample_rgba_alive(w, h, &bytes, nw, nh, alive).map(|out| Ok((nw, nh, out)))
+    downsample_rgba_alive(w, h, &bytes, nw, nh, alive).map(|res| res.map(|out| (nw, nh, out)))
 }
 
 /// Validates opaque sRGB RGB8 `bytes` and resamples them in linear light directly into opaque
@@ -412,7 +420,7 @@ pub(crate) fn downsample_rgb_to_rgba_with_max_source_alive(
         }
         return Some(Ok((w, h, out)));
     }
-    downsample_area_alive(w, h, bytes.as_chunks::<3>().0, nw, nh, alive).map(|out| Ok((nw, nh, out)))
+    downsample_area_alive(w, h, bytes.as_chunks::<3>().0, nw, nh, alive).map(|res| res.map(|out| (nw, nh, out)))
 }
 
 /// Validates straight-alpha RGBA8 `bytes` and, when `max_px` is `Some` and smaller than the
@@ -720,6 +728,28 @@ pub(super) fn convert_straight_p3_to_srgb(rgba: &mut [u8]) {
 /// Converts straight-alpha BT.2020 RGBA8 pixels in place to clamped sRGB RGBA8.
 pub(super) fn convert_straight_bt2020_to_srgb(rgba: &mut [u8]) {
     convert_straight_gamut_to_srgb(rgba, rune_core::color::linear_bt2020_to_srgb);
+}
+
+#[cfg(feature = "png")]
+fn convert_rgb_gamut_to_srgb(rgb: &mut [u8], to_srgb: fn([f32; 3]) -> [f32; 3]) {
+    let srgb = &*SRGB;
+    for p in rgb.as_chunks_mut::<3>().0 {
+        let lin = [srgb.decode[p[0] as usize], srgb.decode[p[1] as usize], srgb.decode[p[2] as usize]];
+        let [sr, sg, sb] = to_srgb(lin);
+        p[0] = srgb.encode(sr, 255);
+        p[1] = srgb.encode(sg, 255);
+        p[2] = srgb.encode(sb, 255);
+    }
+}
+
+#[cfg(feature = "png")]
+pub(super) fn convert_rgb_p3_to_srgb(rgb: &mut [u8]) {
+    convert_rgb_gamut_to_srgb(rgb, rune_core::color::linear_p3_to_srgb);
+}
+
+#[cfg(feature = "png")]
+pub(super) fn convert_rgb_bt2020_to_srgb(rgb: &mut [u8]) {
+    convert_rgb_gamut_to_srgb(rgb, rune_core::color::linear_bt2020_to_srgb);
 }
 
 pub(super) fn byte(v: f32) -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 }

@@ -16,11 +16,14 @@ mod bmp;
 mod cache;
 #[doc(hidden)]
 pub mod color_info;
+mod contain;
 mod cover;
 mod decode;
 mod decoded;
 #[cfg(all(test, feature = "png", feature = "gif"))]
 mod decode_tests;
+#[cfg(test)]
+mod downsample_tests;
 mod exr;
 mod freedesktop;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "png"))]
@@ -84,6 +87,7 @@ pub use color_info::{
     ColorInfo, DEFAULT_HDR_PEAK_NITS, Matrix, PQ_PEAK_NITS, SDR_REFERENCE_WHITE_NITS, Transfer,
     pq_eotf, pq_inv_eotf,
 };
+pub use contain::raster_rgba_contain;
 pub use cover::raster_rgba_cover;
 pub use decode::{RgbaImage, RgbaPixel};
 #[cfg(feature = "png")]
@@ -118,8 +122,7 @@ pub use heif::heif_release;
 pub use image::Image;
 pub use limits::ImageLimits;
 pub use lottie::{Lottie, LottieCache, LottieCacheConfig, LottieCacheStats, LottieId, LottieStatus, LottieUrlPolicy};
-#[doc(hidden)]
-pub use mips::downsample_rgba_to as downsample_rgba;
+pub use mips::downsample_rgba;
 #[doc(hidden)]
 pub use mips::scaled_dimensions;
 #[cfg(any(test, feature = "test-hooks"))]

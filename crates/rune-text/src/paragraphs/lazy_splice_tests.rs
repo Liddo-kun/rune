@@ -44,7 +44,7 @@ fn assert_layouts_bit_exact(inc: &ParagraphLayout, cold: &ParagraphLayout, label
     assert_eq!(inc.height.to_bits(), cold.height.to_bits(), "{label}: height");
     assert_eq!(inc.width.to_bits(), cold.width.to_bits(), "{label}: width");
     assert_eq!(inc.full_width.to_bits(), cold.full_width.to_bits(), "{label}: full_width");
-    for (i, (a, b)) in inc.paragraphs.iter().zip(&cold.paragraphs).enumerate() {
+    for (i, (a, b)) in inc.paragraphs.iter().zip(cold.paragraphs.iter()).enumerate() {
         assert_eq!((a.start, a.end), (b.start, b.end), "{label}: para {i} range");
         assert_eq!(a.y.to_bits(), b.y.to_bits(), "{label}: para {i} y");
         assert_eq!(a.y_frac.to_bits(), b.y_frac.to_bits(), "{label}: para {i} y_frac");
@@ -371,15 +371,33 @@ fn lazy_content_piece_bounds_coalescing_crlf_compaction_and_stale_rejection() {
         "boundary mismatch must return None"
     );
 
-    // 5. >50% bulk delete compacts backing capacity back to live length.
+    // 5. >50% bulk delete on multi-piece content releases dead backing capacity (coalescing
+    //    already drops the original `base` slice here) and keeps backing bytes equal to live len.
+    let before_del = doc.clone();
     let del_start = doc.floor_char_boundary(doc.len() / 5);
     let del_end = doc.ceil_char_boundary((doc.len() * 4) / 5);
     let old_len = doc.len();
     doc.drain(del_start..del_end);
-    let compacted = lc.splice_checked(old_len, del_start, del_end, "", &doc, false).expect("bulk delete");
-    assert!(compacted.eq_str(&doc));
-    assert_eq!(compacted.piece_count(), 1, ">50% delete must compact to 1 piece");
-    assert_eq!(compacted.backing_bytes(), doc.len(), "compacted backing bytes must equal live len");
+    let trimmed = lc.splice_checked(old_len, del_start, del_end, "", &doc, false).expect("bulk delete");
+    assert!(trimmed.eq_str(&doc));
+    assert!(trimmed.piece_count() <= 32, "multi-piece bulk delete stays within MAX_PIECES");
+    assert_eq!(trimmed.backing_bytes(), doc.len(), "trimmed backing bytes must equal live len");
+    assert!(lc.eq_str(&before_del), "original multi-piece LazyContent snapshot must stay immutable");
+
+    // 5b. Single-backing >50% delete (6,000 + 20,000 + 6,000 -> delete middle 20,000) keeps both
+    //     ends above COALESCE_MAX so the <50% live-ratio guard compacts to 1 piece while leaving
+    //     the original snapshot untouched.
+    let single_orig = format!("{}{}{}", "a".repeat(6_000), "b".repeat(20_000), "c".repeat(6_000));
+    let mut single_shrunk = single_orig.clone();
+    single_shrunk.drain(6_000..26_000);
+    let single_lc = lazy::LazyContent::whole(Rc::from(single_orig.as_str()));
+    let compacted = single_lc
+        .splice_checked(single_orig.len(), 6_000, 26_000, "", &single_shrunk, false)
+        .expect("single-backing bulk delete");
+    assert!(compacted.eq_str(&single_shrunk));
+    assert_eq!(compacted.piece_count(), 1, ">50% single-backing delete must compact to 1 piece");
+    assert_eq!(compacted.backing_bytes(), 12_000, "compacted backing bytes must equal live len");
+    assert!(single_lc.eq_str(&single_orig), "original snapshot must remain immutable");
 
     // 6. 40 edits spaced >= 5,000 bytes apart (> COALESCE_MAX = 4096) genuinely cross MAX_PIECES = 32
     //    and compact cleanly back to 1 piece while preserving exact byte equality.

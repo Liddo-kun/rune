@@ -105,6 +105,13 @@ pub(super) fn printable(s: &[u8]) -> bool {
 }
 
 impl AsciiLine {
+    /// Whether an ASCII line of summed or bounded advance `width` still fits on one line at
+    /// `max_width` with headroom for kerning and ligatures.
+    #[inline]
+    pub(super) fn fits_one_line(width: f32, max_width: Option<f32>) -> bool {
+        width.is_finite() && width >= 0.0 && max_width.is_none_or(|m| width * 1.03 + 2.0 <= m)
+    }
+
     /// `words`' height and width when they're printable ASCII that fits on one line at
     /// `max_width`, with room to spare for what kerning and ligatures do to the sum. A line no
     /// wider than `floor` however wide its characters (a wider line beside it, whose width only
@@ -112,7 +119,7 @@ impl AsciiLine {
     /// are known to be printable ASCII already (a line keying read once).
     pub(super) fn one_line(&self, words: &str, max_width: Option<f32>, floor: f32, printable_known: bool) -> Option<(f32, f32)> {
         let bound = words.len() as f32 * self.widest;
-        if bound <= floor && max_width.is_none_or(|m| bound * 1.03 + 2.0 <= m) && (printable_known || printable(words.as_bytes())) {
+        if bound <= floor && Self::fits_one_line(bound, max_width) && (printable_known || printable(words.as_bytes())) {
             return Some((self.height, floor));
         }
         let mut w = 0.0f32;
@@ -120,7 +127,7 @@ impl AsciiLine {
             if !(0x20..0x7f).contains(&b) { return None; }
             w += self.advance[(b - 0x20) as usize];
         }
-        max_width.is_none_or(|m| w * 1.03 + 2.0 <= m).then_some((self.height, w))
+        Self::fits_one_line(w, max_width).then_some((self.height, w))
     }
 
     /// Whether `max_width` is a genuine min-content probe (`Some(0.0)`): no line it breaks there
@@ -182,6 +189,7 @@ struct FillMeta<'a> {
     line_layouts: &'a [LineLayout],
     has_widgets: bool,
     prev_metrics: Option<(types::Top2Width, types::Top2Width, bool)>,
+    primary_face: Option<fallback_retain::PrimaryFace>,
 }
 
 struct FillOutcome {
@@ -192,6 +200,7 @@ struct FillOutcome {
     full_width_top2: types::Top2Width,
     exact_int_y: bool,
     stats: Option<(usize, usize)>,
+    unclean_added: u32,
 }
 
 #[inline]
@@ -317,12 +326,12 @@ impl TextSystem {
         self.follow_language();
         self.follow_script_fonts();
         self.follow_family_features();
-        if laid.shaped_epoch != self.shaped_epoch {
+        if laid.shaped_epoch.get() != self.shaped_epoch {
             return None;
         }
         let mut lazy = laid.lazy.clone()?;
         let cache_key = lazy.cache_key;
-        let mut paragraphs = laid.paragraphs.clone();
+        let mut paragraphs = (*laid.paragraphs).clone();
         let meta = FillMeta {
             old_id: laid.id,
             old_height: laid.height,
@@ -333,6 +342,7 @@ impl TextSystem {
             line_layouts: &laid.line_layouts,
             has_widgets: !laid.line_widgets.is_empty(),
             prev_metrics: laid.keyed.as_ref().map(|k| (k.width_top2, k.full_width_top2, k.exact_int_y)),
+            primary_face: laid.keyed.as_ref().and_then(|k| k.primary_face),
         };
         let out = self.fill_paragraphs_core(&mut paragraphs, &lazy, meta, budget, rows, reach);
         let new_id = types::ParagraphLayoutId::next();
@@ -351,6 +361,7 @@ impl TextSystem {
             out.height,
             self.shaped_epoch,
             next_lazy,
+            out.unclean_added,
         ));
         let g = self.generation;
         let cost = match out.stats {
@@ -364,6 +375,7 @@ impl TextSystem {
             }
             None => built.cache_cost(),
         };
+        if let Some(k) = built.keyed.as_ref() { k.cost_units.set(cost.min(u32::MAX as usize) as u32); }
         let promoted = self.paragraphs.get(&cache_key).is_some_and(Entry::is_promoted);
         self.paragraphs.insert(cache_key, Entry::new(built.clone(), g, cost, built.whole).with_promoted(promoted));
         if self.last_paragraphs.as_ref().is_some_and(|l| std::ptr::eq(&**l, laid)) {
@@ -385,7 +397,7 @@ impl TextSystem {
         self.follow_language();
         self.follow_script_fonts();
         self.follow_family_features();
-        if laid.shaped_epoch != self.shaped_epoch {
+        if laid.shaped_epoch.get() != self.shaped_epoch {
             return None;
         }
         let cache_key = laid.lazy.as_ref()?.cache_key;
@@ -423,16 +435,23 @@ impl TextSystem {
             line_layouts: &pl.line_layouts,
             has_widgets: !pl.line_widgets.is_empty(),
             prev_metrics: pl.keyed.as_ref().map(|k| (k.width_top2, k.full_width_top2, k.exact_int_y)),
+            primary_face: pl.keyed.as_ref().and_then(|k| k.primary_face),
         };
-        let out = self.fill_paragraphs_core(&mut pl.paragraphs, &lazy, meta, budget, rows, reach);
+        let out = self.fill_paragraphs_core(Rc::make_mut(&mut pl.paragraphs), &lazy, meta, budget, rows, reach);
         let new_id = types::ParagraphLayoutId::next();
         pl.id = new_id;
         pl.width = out.width_top2.max;
         pl.full_width = out.full_width_top2.max;
         pl.height = out.height;
-        pl.shaped_epoch = self.shaped_epoch;
+        pl.shaped_epoch.set(self.shaped_epoch);
         if let Some(k) = pl.keyed.as_mut() {
             k.set_metrics(out.width_top2, out.full_width_top2, out.exact_int_y);
+            k.unclean_shaped = k.unclean_shaped.saturating_add(out.unclean_added);
+            #[cfg(debug_assertions)]
+            if pl.paragraphs.len() <= 1024 {
+                let actual = pl.paragraphs.iter().filter(|p| p.is_shaped() && !p.is_base_clean()).count() as u32;
+                debug_assert_eq!(k.unclean_shaped, actual);
+            }
         }
         if out.left {
             if let Some((sb, sc)) = out.stats {
@@ -451,6 +470,7 @@ impl TextSystem {
             }
             None => pl.cache_cost(),
         };
+        if let Some(k) = pl.keyed.as_ref() { k.cost_units.set(cost.min(u32::MAX as usize) as u32); }
         let whole = pl.whole;
         let g = self.generation;
         self.paragraphs.insert(
@@ -495,6 +515,8 @@ impl TextSystem {
             (None, _) => (None, None, false),
         };
         let (mut moved, mut shaped_any, mut all_single_line) = (false, false, true);
+        let mut unclean_added = 0u32;
+        let can_mark_clean = !meta.has_widgets && meta.text_indent == 0.0 && meta.line_layouts.is_empty() && self.script_fallbacks.is_empty() && !self.has_measurer();
         loop {
             if shaped_any && start.elapsed() >= budget { break; }
             let k = match (fwd, bwd) {
@@ -548,8 +570,15 @@ impl TextSystem {
             let new_widths = [l.width(), l.full_width()];
             moved |= l.height() != p.height;
             all_single_line &= l.len() <= 1;
+            let base_clean = meta.primary_face.is_some_and(|pf| {
+                fallback_retain::is_paragraph_base_clean(&l, &words, pf, can_mark_clean && spans.is_empty())
+            });
+            if !base_clean {
+                unclean_added = unclean_added.saturating_add(1);
+            }
             (p.height, p.widths, p.layout) = (l.height(), new_widths, l);
             p.set_shaped(true);
+            p.set_base_clean(base_clean);
             if let Some((sb, sc)) = &mut stats {
                 *sb += pe - ps;
                 *sc += 1;
@@ -620,7 +649,7 @@ impl TextSystem {
             exact_int &= total_h < 16_777_216.0;
             (total_h, wt, fwt, exact_int)
         };
-        FillOutcome { moved, left, height, width_top2, full_width_top2, exact_int_y, stats }
+        FillOutcome { moved, left, height, width_top2, full_width_top2, exact_int_y, stats, unclean_added }
     }
 }
 

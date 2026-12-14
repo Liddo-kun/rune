@@ -168,7 +168,15 @@ impl RuntimeCore {
     fn scroll_rigid_motion_y(&self, i: usize, st: &ScrollState) -> (bool, bool, bool, bool) {
         let n = &self.tree.nodes[i];
         let id = n.id;
-        let stack_moving = self.viewport_growth_moving(i);
+        let hold_spine_moving = n.scroll.is_some()
+            && self.scroll.requests.has_keeps()
+            && self.scroll.requests.keeps().any(|k| {
+                k.viewport == n.path.as_str()
+                    && k.hold
+                        .as_ref()
+                        .is_some_and(|h| self.fold_hold_spine_moving(&h.path, n.path.as_str()))
+            });
+        let stack_moving = self.viewport_growth_moving(i) || hold_spine_moving;
         let touch_y = self
             .pointer
             .touch_scroll()
@@ -318,6 +326,10 @@ impl RuntimeCore {
                 let (y_driven, reflow_only_y, hold_corr_y, target_y_end) =
                     self.scroll_rigid_motion_y(i, st);
                 let direct_y = n.scroll.is_some() && st.user_hand_moving();
+                let rest_held_target_y = !y_driven
+                    && !direct_y
+                    && !hold_corr_y
+                    && self.paint.pixel_snap.has_held_target_rigid_y(id);
                 let target_raw_y = if target_y_end
                     && let Some(drawn_now) = scroll_drawn_y
                 {
@@ -344,6 +356,9 @@ impl RuntimeCore {
                 } else {
                     None
                 };
+                if rest_held_target_y {
+                    self.paint.pixel_snap.rest_rigid_y(id, raw);
+                }
                 let env_override = scroll_pixel_snap_env();
                 let fast_axis_query = |vel_mode: Option<(f64, bool)>| -> Option<(bool, bool, bool)> {
                     let (vel, is_momentum) = vel_mode?;
@@ -413,10 +428,10 @@ impl RuntimeCore {
                 let (corr, gliding) = self.paint.pixel_snap.rigid_glide_scroll(
                     id,
                     raw,
-                    [x_driven && !fast_scroll_x, y_driven && !fast_scroll_y],
-                    [false, direct_y && !fast_scroll_y],
-                    [false, reflow_only_y],
-                    [false, hold_corr_y],
+                    [x_driven && !fast_scroll_x, y_driven && !fast_scroll_y && !rest_held_target_y],
+                    [false, direct_y && !fast_scroll_y && !rest_held_target_y],
+                    [false, reflow_only_y || rest_held_target_y],
+                    [false, hold_corr_y && !rest_held_target_y],
                     [None, target_raw_y],
                     !fingers_held,
                 );

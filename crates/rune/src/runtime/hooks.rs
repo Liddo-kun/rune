@@ -22,8 +22,11 @@ use super::*;
 mod edit;
 mod grid;
 mod icon;
+#[cfg(not(target_arch = "wasm32"))]
+mod overlay;
 mod selection;
 mod shader;
+mod shell;
 mod virtuals;
 
 #[cfg(target_os = "windows")]
@@ -60,6 +63,13 @@ pub(in crate::runtime) use icon::{
     draw_tip_icon, icon_kind, icon_kind_source, icon_slots_ready, node_has_live_animated_icon,
     paint_inline_icon, paint_leaf_icon, predict_icon_slots, sample_icon_slots,
 };
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use overlay::overlay;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use overlay::{
+    connect_overlay_batch, has_pending_overlays, overlay_registered, register_overlay,
+    take_pending_overlays,
+};
 #[cfg(test)]
 pub(crate) use paint::native_view::native_view_paint_hook_registered;
 pub(crate) use paint::native_view::register_native_view_paint;
@@ -77,6 +87,19 @@ pub(in crate::runtime) use shader::shader;
 #[cfg(test)]
 pub(in crate::runtime) use selection::selection;
 pub(in crate::runtime) use selection::{apply_frozen_in_flatten, apply_frozen_offscreen};
+#[cfg(target_os = "macos")]
+pub(crate) use shell::share_forget_native;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use shell::share_show_in_window;
+#[cfg(test)]
+pub(crate) use shell::{clipboard_registered, native_menu_registered, shortcuts_registered};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use shell::{
+    clipboard_watch_registered, drag_out_registered, file_dialog_registered, popup_menu_registered,
+};
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) use shell::user_presence_registered;
+pub(crate) use shell::{register_share, register_user_presence, share_registered};
 pub(crate) use virtuals::register_virtual;
 #[cfg(test)]
 pub(in crate::runtime) use virtuals::virtuals;

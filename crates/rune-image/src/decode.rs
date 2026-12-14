@@ -12,7 +12,7 @@ use crate::jxl;
 #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "gif"))]
 mod gif;
 #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "jpeg"))]
-mod jpeg;
+pub(crate) mod jpeg;
 pub(crate) mod orient;
 #[cfg(feature = "png")]
 mod png;
@@ -415,7 +415,7 @@ pub(crate) fn read_regular_file_checked_max(path: &std::path::Path, max_bytes: u
     Ok(out)
 }
 
-pub(crate) fn hash_limits(hash: &mut blake3::Hasher, limits: ImageLimits) {
+pub(crate) fn hash_limits(hash: &mut rune_core::blake3::Hasher, limits: ImageLimits) {
     hash.update(&limits.max_side().to_le_bytes());
     hash.update(&limits.max_pixels().to_le_bytes());
     hash.update(&limits.max_alloc().to_le_bytes());

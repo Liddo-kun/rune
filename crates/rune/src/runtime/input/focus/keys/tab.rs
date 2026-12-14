@@ -92,7 +92,9 @@ impl RuntimeCore {
             if exit_tx.cold().is_some_and(|c| c.focus_to.is_some()) {
                 redirected = true;
             }
-            if !exit_tx.live_only {
+            if std::mem::take(&mut exit_tx.live_only) {
+                exit_tx.strip_live_only_motion();
+            } else {
                 self.commit.dirty = true;
                 if !exit_tx.local_only {
                     ran_callback = true;
@@ -524,7 +526,7 @@ impl RuntimeCore {
         }
         if let Some(sp) = ctx.clamp_scope_path.as_deref() {
             if let Some(scope) = self.clamp_scope_node(sp) {
-                order.retain(|&i| i != scope && path_inside(&self.tree.nodes, i, scope));
+                order.retain(|&i| i != scope && node_in_subtree(&self.tree.nodes, i, scope));
             } else {
                 order.clear();
             }
