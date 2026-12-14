@@ -4,7 +4,7 @@ Tandem-owned file (not in upstream). This branch, `tandem`, is `anomalyco/rune` 
 
 This file is only an inventory of the edits that exist in the code. Each edit to an upstream file carries an `UPSTREAM-DIVERGENCE: <why>` comment. When an edit is removed, or upstream ships an equivalent, delete its entry. Plans and to-dos do not belong here.
 
-Based on upstream commit: `763cda3f5f615bd1d53e038bbbb07a0b1b2cf07e`.
+Based on upstream commit: `21a2a1912723fee14252cef8a1bf168faed0d14a`.
 
 ## Divergence from upstream
 
