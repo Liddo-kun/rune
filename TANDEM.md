@@ -14,6 +14,7 @@ Keyboard input:
 - Android: a key press or editor action that reaches the view finishes an open composition first, instead of Return and Escape being swallowed as on desktop. `crates/rune/src/platform/android/input.rs` (`finish_composition_before_device_key`).
 - Android: a lone line break committed to an app-drawn editor arrives as a Return key, as on iOS. `crates/rune/src/platform/android/input.rs`, `editor.rs` (`app_editor_has_keyboard`).
 - Android: an app-drawn editor with `ImePurpose::Terminal` gets a raw-key keyboard (`TYPE_NULL`); upstream ignored `ime_purpose` on Android. `crates/rune/src/platform/android/editor.rs` (`EditorConfig::for_app`).
+- Android: a composing region the keyboard marks while a key or editor action it sent is still queued (SwiftKey's Return is `finishComposingText` + `performEditorAction`, followed at once by re-marking the word before the cursor) is ignored, and a composing region away from a collapsed caret is not composed and does not move the caret, as on an Android `EditText`; before, the caret was pulled back in front of the new line. `crates/rune/src/platform/android/ime_window.rs` (`WindowPhase::Behind`, `note_runtime_key`, `wants_report`, `edit_set_composing_region`, `apply_ime_edit`), `page.rs` (`text_input`).
 - Tandem-owned tests for the above, registered at the end of `touch.rs` and `platform/android/input.rs`. `crates/rune/src/runtime/input/touch_tap_ime_tests.rs`, `crates/rune/src/platform/android/tandem_ime_tests.rs`.
 
 Touch:
