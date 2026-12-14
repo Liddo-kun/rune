@@ -419,6 +419,7 @@ fn back_cancels_active_drag_before_leaving_app() {
     assert!(!dispatch_back_escape(&mut rt), "Back after drag cancellation must leave the app");
 }
 
+// UPSTREAM-DIVERGENCE: Tandem test for Back offered as `Key::BrowserBack` (`machine/back_gesture.rs`).
 #[test]
 fn back_offers_browser_back_once_escape_is_unconsumed() {
     use crate::{Cx, El, Env, Key, Runtime, col, el};
