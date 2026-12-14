@@ -106,6 +106,8 @@ open class RuneActivity : Activity() {
         runeView.autoRegisterMemoryCallbacks = false
         // UPSTREAM-DIVERGENCE: gives rune-notify this activity and the launch intent's tap.
         RuneNotifications.attach(this, if (savedInstanceState == null) intent else null)
+        // UPSTREAM-DIVERGENCE: the Android backend of KeepAwakeGuard::system follows the app's activities.
+        RuneKeepAwake.attach(this)
         userPresence = RuneUserPresence(this, runeView, REQUEST_CODE_USER_PRESENCE)
         retained?.pendingCredentialId?.let { userPresence.restorePendingCredentialId(it) }
         displayFeatures = RuneDisplayFeatures(this, runeView)

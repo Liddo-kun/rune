@@ -41,6 +41,9 @@ mod host;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod idle_rest;
 pub(crate) mod ime_window;
+// UPSTREAM-DIVERGENCE: Android backend of `KeepAwakeGuard::system` (see `keep_awake.rs`).
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod keep_awake;
 #[cfg(test)]
 mod ime_window_tests;
 pub(crate) mod input;

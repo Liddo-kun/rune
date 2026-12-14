@@ -103,6 +103,9 @@ enum GuardInner {
     Win32(win32::Win32Guard),
     #[cfg(all(target_os = "linux", feature = "dbus"))]
     Linux(linux::LinuxGuard),
+    // UPSTREAM-DIVERGENCE: Android system holds keep the app's foreground service running.
+    #[cfg(target_os = "android")]
+    Android(crate::platform::android::keep_awake::AndroidHold),
 }
 
 /// Thread-safe (`Send + Sync`) RAII lease that inhibits idle system or display sleep until
@@ -215,11 +218,18 @@ fn acquire_inner(scope: KeepAwakeScope, reason: &str) -> Result<GuardInner, Keep
             "Linux sleep inhibition requires the `dbus` crate feature".to_owned(),
         ));
     }
+    // UPSTREAM-DIVERGENCE: a system hold on Android runs the app's foreground service while the app
+    // is in the background (Tandem's `platform/android/keep_awake.rs`); a display hold stays unsupported.
     #[cfg(target_os = "android")]
     {
-        let _ = (scope, reason);
+        let _ = reason;
+        if scope == KeepAwakeScope::System {
+            return crate::platform::android::keep_awake::acquire()
+                .map(GuardInner::Android)
+                .map_err(KeepAwakeError::Unsupported);
+        }
         return Err(KeepAwakeError::Unsupported(
-            "Android does not provide a standalone system-only sleep inhibitor without WAKE_LOCK service setup".to_owned(),
+            "Android does not provide a standalone display sleep inhibitor".to_owned(),
         ));
     }
     #[cfg(target_os = "ios")]
