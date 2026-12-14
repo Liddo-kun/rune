@@ -37,7 +37,6 @@ impl Measurement<'_> {
         } else {
             old_scroll.map_or(0.0, |s| s.offset)
         };
-        let mut offset = raw_scroll_offset;
         // A new viewport has no size yet: its bound from the tree, else the window's.
         let first = if horizontal {
             if scroll_bound_w.is_finite() { scroll_bound_w } else { self.viewport.0 }
@@ -174,12 +173,11 @@ impl Measurement<'_> {
         // The viewport's own pin moves its offset; the list windows where that leaves it.
         let held = pinned;
         let prior_list_extent = v.extent();
-        let (list_offset, mut pinned) = virtual_list::enclosing_growth::locate_prelayout(
+        let (mut offset, mut pinned) = virtual_list::enclosing_growth::locate_prelayout(
             enclosing_growth, path, list, prev_scroll, prior_list_extent, self.pass.trusts_estimates(),
             self.nodes, self.path_ids, self.node_index, self.motion, v, raw_scroll_offset, held,
             tx, self.commits == 0, self.reduced_motion, self.viewport,
         );
-        offset = list_offset;
         let source = el.cold.virtual_rows.as_ref();
         let state = self.app.states_ref();
         if source.is_some() {
@@ -376,10 +374,12 @@ impl Measurement<'_> {
         let shown = std::mem::take(&mut v.shown);
         // Keep early retries on fresh windows viewport-first so viewport-height discovery or modest
         // row-height overestimates do not dump full overscan on Frame 1; later retries widen before Forced.
-        let budgets_fresh_retry = matches!(self.pass, Pass::Retry { n: ..=4 });
+        let full_virtual_window = tx.cold.as_deref().is_some_and(|c| c.full_virtual_window);
+        let spreads = self.pass.spreads_rows() && !full_virtual_window;
+        let budgets_fresh_retry = matches!(self.pass, Pass::Retry { n: ..=4 }) && !full_virtual_window;
         let fresh_window = (shown.is_empty() || restored || v.replaced_view())
             && (!pinned || tx.commit.lands() || self.commits > 0);
-        let budget = crate::el::virtual_list::SelectBudget::for_window(v.indexed, self.pass.spreads_rows(), budgets_fresh_retry, rescaled, pinned, v.no_anchor || held, tx.commit.lands(), self.committing, force_all, fresh_window, v.has_deferred_overscan_fill(), &shown);
+        let budget = crate::el::virtual_list::SelectBudget::for_window(v.indexed, spreads, budgets_fresh_retry, rescaled, pinned, v.no_anchor || held, tx.commit.lands(), self.committing, force_all, fresh_window, v.has_deferred_overscan_fill(), &shown);
         // A live-only check's commit keeps the rows mounted now while they still cover the
         // viewport, as skipping the commit would: re-picking the overscan for a viewport that
         // changed since would build rows the handler had nothing to do with.

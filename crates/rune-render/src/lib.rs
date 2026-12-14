@@ -103,6 +103,8 @@ pub use damaged::MAX_RECTS;
 pub use damaged::{CopyPlan, CopyRing, CopyRingTarget, ScrollBlit, scroll_blit_fits};
 #[cfg(not(target_arch = "wasm32"))]
 pub use damaged::restore_via_copy as damage_restore_via_copy;
+#[cfg(not(target_arch = "wasm32"))]
+pub use damaged::supports_scroll_blit as damage_supports_scroll_blit;
 pub use damaged::supports_clear;
 pub use draw::{
     COMPACT_GLYPH_BYTES, COMPACT_GLYPH_VERTEX_ATTRS, COMPACT_MAX_STYLES,
@@ -373,6 +375,7 @@ macro_rules! def_renderer {
             $vis device_key: DeviceKey,
             $vis is_software_adapter: bool,
             $vis prefer_backdrop_blit: bool,
+            $vis supports_first_instance: bool,
             $vis host_hooks: Option<Arc<dyn host::HostDeviceHooks>>,
             $vis max_texture_dim: u32,
             $vis clear_quad: std::sync::OnceLock<rune_staging::OwnedBuffer>,
@@ -424,6 +427,18 @@ impl Renderer {
 
     #[doc(hidden)]
     #[inline]
+    pub fn supports_first_instance(&self) -> bool {
+        self.supports_first_instance
+    }
+
+    #[doc(hidden)]
+    #[inline]
+    pub fn set_supports_first_instance(&mut self, supported: bool) {
+        self.supports_first_instance = supported;
+    }
+
+    #[doc(hidden)]
+    #[inline]
     pub fn set_retained_damage_policy(&mut self, policy: damaged::RetainedDamagePolicy) {
         self.damage.get_mut().unwrap_or_else(|e| e.into_inner()).policy = policy;
     }
@@ -435,6 +450,12 @@ impl Renderer {
     pub(crate) fn forget_instances(&mut self) {
         self.uploads.forget_instances();
         self.forget_compact_glyphs();
+    }
+
+    pub(crate) fn rotate_compact_glyphs(&mut self) {
+        if let Some(cg) = self.compact_glyphs.active_mut() {
+            cg.mark_force_recreate();
+        }
     }
 
     #[cfg(any(test, feature = "test-hooks"))]

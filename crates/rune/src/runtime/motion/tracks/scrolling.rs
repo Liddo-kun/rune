@@ -251,20 +251,32 @@ impl RuntimeCore {
             } else {
                 0.0
             };
+            let was_touch_coast = matches!(
+                self.pointer.touch_scroll(),
+                Some(scroll_touch::TouchScroll::Coasting {
+                    id: cid,
+                    horizontal: false,
+                    touch_origin: true,
+                }) if cid == id
+            );
             if let Some(active) = self.step_touch_scroll(id, overflow, dt, false) {
                 let mut repinned = false;
                 if let Some(st) = self.scroll.scrolls.get_mut(&id) {
                     st.frame_scroll_motion = true;
                 }
-                if !active
-                    && let Some(st) = self.scroll.scrolls.get_mut(&id)
-                {
-                    st.user_scrolling = st.user_direct || st.coast().abs() > 1.0;
-                    st.user_direct = false;
-                    if sp.stick_bottom && self.pointer.touch_scroll().is_none() {
-                        let was_pinned = st.pinned();
-                        st.land(true);
-                        repinned = !was_pinned && st.pinned();
+                if !active {
+                    if was_touch_coast && self.pointer.touch_scroll().is_none() {
+                        self.paint.pixel_snap.snap_rigid_y(id);
+                    }
+                    if let Some(st) = self.scroll.scrolls.get_mut(&id) {
+                        st.user_scrolling = st.user_direct
+                            || !scroll_touch::coast_vel_stopped(st.coast(), was_touch_coast);
+                        st.user_direct = false;
+                        if sp.stick_bottom && self.pointer.touch_scroll().is_none() {
+                            let was_pinned = st.pinned();
+                            st.land(true);
+                            repinned = !was_pinned && st.pinned();
+                        }
                     }
                 }
                 if repinned {
@@ -483,6 +495,7 @@ impl RuntimeCore {
                     && st.max < prev_max - 1e-6
                     && st.offset < prev_max - 0.5
                     && st.offset >= st.max - 0.5
+                    && (st.shrink_cut() || !laid.is_some_and(|end| (st.offset - end).abs() <= 0.5))
                 {
                     // Content shrank down to meet a detached reader already at or below the new end
                     // (e.g. wheeled upward to offset 0 mid-collapse before `max` reached 0): stay
