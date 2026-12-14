@@ -154,6 +154,7 @@ impl RuntimeCore {
         for r in requests {
             any_hand |= r.hand;
             if r.anchor != ScrollKeyAnchor::None {
+                self.materialize_deferred_for_reveal(None, &r.key, None);
                 let Some((i, raw_to)) = self.anchor_offset(&r.key, r.y.unwrap_or(0.0), r.anchor) else { continue };
                 let max = self.scroll.scrolls.get(&self.tree.nodes[i].id).map_or(0.0, |st| st.max);
                 let to = self.snap_offset_target(i, false, raw_to, max);
@@ -268,18 +269,10 @@ impl RuntimeCore {
         // part of the viewport uncovered, letting remaining overscan fill over subsequent frames.
         for pass in 0..3 {
             let need = if pass == 0 {
-                let deferred_any = self
-                    .commit
-                    .virtuals
-                    .values()
-                    .any(crate::el::virtual_list::VirtualList::has_deferred_overscan_fill);
+                let deferred_any = self.commit.virtuals.values().any(crate::el::virtual_list::VirtualList::has_deferred_overscan_fill);
                 if deferred_any {
                     self.virtual_viewport_uncovered()
-                        || self
-                            .commit
-                            .virtuals
-                            .iter()
-                            .any(|(path, v)| !v.has_deferred_overscan_fill() && self.wants_window(path, v))
+                        || self.commit.virtuals.iter().any(|(p, v)| !v.has_deferred_overscan_fill() && self.wants_window(p, v))
                 } else {
                     self.virtual_window_changed()
                 }
@@ -288,7 +281,12 @@ impl RuntimeCore {
             };
             if !need { break; }
             // A jump is at once, and so are the rows it mounts: none fades in where it lands.
+            for v in self.commit.virtuals.values_mut() {
+                let jumped = self.tree.id_of_path(&v.scroll_path).is_some_and(|sid| jumps.iter().any(|&(id, ..)| id == sid));
+                v.set_instant_pose_fill(jumped);
+            }
             self.commit_virtual_scroll(app, &Tx { commit: Commit::Instant, ..Tx::default() });
+            for v in self.commit.virtuals.values_mut() { v.set_instant_pose_fill(false); }
             self.step_scroll(0.0);
             for (j, key, at, mode) in &anchors {
                 if let Some((vi, raw_to)) = self.anchor_offset(key, *at, *mode) {
@@ -298,6 +296,7 @@ impl RuntimeCore {
             }
             self.scroll.apply_jumps(&self.tree.nodes, self.clock, &jumps, &mut hand_moved);
         }
+        self.materialize_eager_scroll_culls();
         for &(id, _, _, _, _) in &jumps {
             self.paint.pixel_snap.snap_rigid(id);
         }

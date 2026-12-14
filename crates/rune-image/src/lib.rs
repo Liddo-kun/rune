@@ -32,9 +32,9 @@ mod gpu_only_tests;
 mod gpu_upload;
 #[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown")), feature = "png"))]
 mod gpu_upload_tests;
-#[cfg(any(test, feature = "svg", all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(any(test, feature = "svg", all(all(target_arch = "wasm32", target_os = "unknown"), feature = "web-browser")))]
 mod gzip;
-#[cfg_attr(not(any(test, all(target_arch = "wasm32", target_os = "unknown"), feature = "svg")), allow(dead_code))]
+#[cfg_attr(not(any(test, all(all(target_arch = "wasm32", target_os = "unknown"), feature = "web-browser"), feature = "svg")), allow(dead_code))]
 mod header;
 mod heif;
 mod icc;
@@ -89,6 +89,9 @@ pub use decode::{RgbaImage, RgbaPixel};
 #[cfg(feature = "png")]
 #[doc(hidden)]
 pub use decode::png_rgba_bytes;
+#[cfg(feature = "png")]
+#[doc(hidden)]
+pub use decode::png_rgba_bytes_srgb;
 #[cfg(feature = "png")]
 pub use decode::png_rgba8;
 pub use freedesktop::themed_icon_rgba;
@@ -281,7 +284,7 @@ pub(crate) struct State {
     following: std::sync::Mutex<Option<Arc<State>>>,
     #[cfg(all(any(test, feature = "test-hooks"), not(all(target_arch = "wasm32", target_os = "unknown"))))]
     pub(crate) test_gpu_epoch: u64,
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(all(all(target_arch = "wasm32", target_os = "unknown"), feature = "web-browser"))]
     pub(crate) fetch_cancel: std::sync::atomic::AtomicU32,
 }
 
@@ -316,7 +319,7 @@ impl State {
             following: std::sync::Mutex::new(None),
             #[cfg(all(any(test, feature = "test-hooks"), not(all(target_arch = "wasm32", target_os = "unknown"))))]
             test_gpu_epoch: 0,
-            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            #[cfg(all(all(target_arch = "wasm32", target_os = "unknown"), feature = "web-browser"))]
             fetch_cancel: std::sync::atomic::AtomicU32::new(0),
         }
     }
@@ -423,7 +426,7 @@ impl State {
     }
 }
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(all(all(target_arch = "wasm32", target_os = "unknown"), feature = "web-browser"))]
 impl Drop for State {
     fn drop(&mut self) {
         let cancel_id = self.fetch_cancel.swap(0, std::sync::atomic::Ordering::AcqRel);

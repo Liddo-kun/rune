@@ -144,6 +144,9 @@ impl Measurement<'_> {
                         break;
                     }
                 }
+                if n.deferred_offscreen() {
+                    continue;
+                }
                 if let Some(spec) = n.text_spec() {
                     if text_layout::needs_inline_placement(spec)
                         || n.text_epoch() != start_text_epoch
@@ -314,6 +317,7 @@ impl Measurement<'_> {
             root_authored_height: None,
             retained_rebuilt: 0,
             retained_region_reads: Vec::new(),
+            eager_scroll_culls: self.eager_scroll_culls.take(),
             virtual_splice_rollback: None,
             #[cfg(debug_assertions)]
             retained_snapshots: Vec::new(),
@@ -412,7 +416,7 @@ impl Measurement<'_> {
                                     state,
                                 );
                                 if let Some(fm) = self.frozen_texts && let Some((texts, _)) = v.selection.pins.text_buffers() {
-                                    selectable::freeze::apply_frozen_offscreen(&row, &plan.path, &v.keys[i], plan.freeze_while_selected, plan.in_secure, fm, &mut texts[before..]);
+                                    crate::runtime::hooks::apply_frozen_offscreen(&row, &plan.path, &v.keys[i], plan.freeze_while_selected, plan.in_secure, fm, &mut texts[before..]);
                                 }
                             }
                         }
@@ -434,7 +438,7 @@ impl Measurement<'_> {
                                 state,
                             );
                             if let Some(fm) = self.frozen_texts && let Some((texts, _)) = v.selection.pins.text_buffers() {
-                                selectable::freeze::apply_frozen_offscreen(&row, &plan.path, &v.keys[i], plan.freeze_while_selected, plan.in_secure, fm, &mut texts[before..]);
+                                crate::runtime::hooks::apply_frozen_offscreen(&row, &plan.path, &v.keys[i], plan.freeze_while_selected, plan.in_secure, fm, &mut texts[before..]);
                             }
                         }
                         let mounted_iter = plan.mounted_indices();
@@ -764,6 +768,7 @@ impl Measurement<'_> {
             root_authored_height: None,
             retained_rebuilt: 0,
             retained_region_reads: Vec::new(),
+            eager_scroll_culls: self.eager_scroll_culls.take(),
             virtual_splice_rollback: None,
             #[cfg(debug_assertions)]
             retained_snapshots: Vec::new(),

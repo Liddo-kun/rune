@@ -41,6 +41,9 @@ pub use baseline_store::baseline_storage_stats;
 pub use cache::CacheOverflowPool;
 pub use cache::CompactCache;
 pub use cache::NO_OVERFLOW;
+pub use flex::cull::MIN_SCROLL_CULL_ROWS;
+pub use flex::cull::ScrollCullResult;
+pub use flex::cull::ScrollCullTarget;
 #[doc(hidden)]
 pub use stack::maybe_grow;
 pub use stack::stack_grow_count;
@@ -56,6 +59,7 @@ pub use taffy::DetailedGridItemsInfo;
 pub use taffy::DetailedGridTracksInfo;
 #[cfg(any(test, feature = "baseline-taffy"))]
 pub use taffy::TaffyTree as BaselineTaffyTree;
+pub use view::register_css_grid_layout;
 
 #[cfg(not(feature = "baseline-taffy"))]
 pub type LayoutEngine = LayoutStore;

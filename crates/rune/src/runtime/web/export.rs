@@ -19,13 +19,21 @@ mod page;
 mod snapshot;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use page::page;
-pub(crate) use page::{page_with_count, page_with_limit};
+#[cfg(any(feature = "tooling", feature = "devtools", debug_assertions, test))]
+pub(crate) use page::page_with_count;
+pub(crate) use page::page_with_limit;
 pub use snapshot::{
     DEFAULT_STATIC_HTML_MAX_BYTES, StaticHtmlError, StaticHtmlOptions, StaticHtmlSnapshot,
 };
 #[cfg(test)]
 pub(crate) use snapshot::{BODY_MARK, CSS_MARK};
-pub(crate) use snapshot::{StaticHtmlReadFn, fill_template};
+#[cfg(test)]
+pub(crate) use snapshot::static_html_snapshot_hook_registered;
+#[cfg(any(feature = "tooling", feature = "devtools", debug_assertions, test))]
+pub(crate) use snapshot::fill_template;
+pub(crate) use snapshot::{
+    StaticHtmlReadFn, dispatch_static_html_snapshot, register_static_html_snapshot,
+};
 
 /// One element of the exported tree, in document order.
 #[derive(Debug, Clone, PartialEq)]

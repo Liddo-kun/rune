@@ -128,6 +128,31 @@ impl RuntimeCore {
         self.focused_input()?.autofill
     }
 
+    /// Whether a plain Return key inserts a newline in the currently focused editable field.
+    ///
+    /// Matches `rune-edit`'s `Key::Enter` rule: `false` on single-line fields; `true` on
+    /// multi-line secure fields; otherwise the view's `El::return_inserts_newline` override or
+    /// the app-owned `TextEdit::return_inserts_newline()` flag.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn focused_editable_return_inserts_newline(&self) -> bool {
+        if self.focused_editable_input().is_none() {
+            return false;
+        }
+        self.focused_input().is_some_and(|i| {
+            !i.single_line
+                && (i.edit.is_secure()
+                    || i.return_inserts_newline_override
+                        .unwrap_or_else(|| i.edit.return_inserts_newline()))
+        })
+    }
+
+    /// Explicit virtual-keyboard Enter/Return action hint of the currently focused editable field.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn focused_editable_enter_key_hint(&self) -> Option<crate::EnterKeyHint> {
+        self.focused_editable_input()?;
+        self.focused_input()?.enter_key_hint
+    }
+
     /// Physical-pixel bounding box `[left, top, right, bottom]` of the currently focused editable
     /// text field relative to the window origin, for anchoring Android's virtual autofill popup.
     /// Returns `None` when no editable field is focused or layout has empty/non-finite bounds.
@@ -233,7 +258,7 @@ impl RuntimeCore {
     /// An input method event goes to the focused text field, else to `App::on_ime`. A
     /// composition the app has open ends there even after a field took focus, and the input
     /// method turning on or off is only the app's to hear.
-    pub(in crate::runtime) fn run_ime(&mut self, app: &mut dyn AppDriver, ev: Ime, one: &mut Tx) -> bool {
+    pub(in crate::runtime) fn run_ime_impl(&mut self, app: &mut dyn AppDriver, ev: Ime, one: &mut Tx) -> bool {
         let app_target = self.ime_targets_app(app, &ev);
         self.run_ime_for(app, app_target, None, ev, one)
     }
@@ -292,7 +317,7 @@ impl RuntimeCore {
     }
 
     /// Executes `Action::KeyboardEdit`, dropping it unless `target` is still current.
-    pub(in crate::runtime) fn run_keyboard_edit(
+    pub(in crate::runtime) fn run_keyboard_edit_impl(
         &mut self,
         app: &mut dyn AppDriver,
         target: KeyboardTarget,
@@ -362,7 +387,7 @@ impl RuntimeCore {
     /// Executes `Action::KeyboardClosed`: commits an open composition only if `target` is still
     /// current; if an `App` target lost its `El::ime_cursor` caret while composing, drops its
     /// abandoned preedit without writing it into the next editor.
-    pub(in crate::runtime) fn run_keyboard_closed(
+    pub(in crate::runtime) fn run_keyboard_closed_impl(
         &mut self,
         app: &mut dyn AppDriver,
         target: KeyboardTarget,
@@ -472,7 +497,7 @@ impl RuntimeCore {
         }
     }
 
-    pub(in crate::runtime) fn finish_ime(&mut self, app: &mut dyn AppDriver, one: &mut Tx, reset_ime: bool) -> bool {
+    pub(in crate::runtime) fn finish_ime_impl(&mut self, app: &mut dyn AppDriver, one: &mut Tx, reset_ime: bool) -> bool {
         let had_empty = std::mem::take(&mut self.edit.ime_empty_preedit);
         if self.app_ime_composing(app) {
             let Some(text) = self.edit.take_app_ime_composing() else { return false };

@@ -35,7 +35,7 @@ pub mod metal;
 pub mod mipmap;
 #[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
 mod msl_version;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, not(target_arch = "wasm32"), any(not(target_vendor = "apple"), feature = "metal-wgsl-compiler")))]
 mod naga_override_tests;
 #[cfg(any(test, all(target_vendor = "apple", feature = "metal-backend")))]
 mod pace_state;
@@ -64,6 +64,50 @@ pub use compact_wide_color::{
 pub use memory::GpuMemoryPolicy;
 pub use mipmap::{MipmapError, MipmapGenerator, generate_mipmaps};
 pub use purgeable::{PurgeableState, set_texture_purgeable, supports_purgeable_textures};
+
+/// A precompiled native Metal pipeline entry (`builtin_table.rs` / crate-local `metal_table.rs`):
+/// `(pipeline_key, msl_function, sized_bindings, workgroup_size, workgroup_memory_bytes)`.
+pub type BuiltinMetalFunction = (
+    &'static str,
+    &'static str,
+    &'static [(u32, u32)],
+    [u32; 3],
+    &'static [u32],
+);
+
+/// Registers a crate-local precompiled native Metal shader library (`metallib` bytes, sorted
+/// 32-hex-char BLAKE3 WGSL source hashes, and sorted pipeline entries) with Rune's native Metal
+/// backend.
+///
+/// Called lazily at crate initialization by companion crates (`rune-fx`, `rune-light`,
+/// `rune-media`) so binaries that never link or construct those subsystems dead-strip their
+/// `.metallib` bitcode completely under Thin LTO. Idempotent when called repeatedly with the same
+/// static slices. No-op on non-Apple targets or when `metal-backend` is disabled.
+#[inline]
+pub fn register_builtin_metal_library(
+    metallib: &'static [u8],
+    sources: &'static [&'static str],
+    functions: &'static [BuiltinMetalFunction],
+) {
+    #[cfg(all(target_vendor = "apple", feature = "metal-backend"))]
+    metal::register_builtin_library(metallib, sources, functions);
+    #[cfg(not(all(target_vendor = "apple", feature = "metal-backend")))]
+    let _ = (metallib, sources, functions);
+}
+
+/// Registers Rune's native Metal runtime WGSL->MSL compiler hook when compiled on Apple with
+/// `metal-backend` and `metal-wgsl-compiler`.
+///
+/// Called automatically by custom shader entry points (`ElementShader`, `Compositor` /
+/// `EffectCompositor`, color grading, and dev tooling) and by `metal::instance()` in debug/test
+/// builds or when `wgpu-metal-fallback` is enabled. Apps that only render Rune's 46 precompiled
+/// built-in shaders never call this, letting Thin LTO dead-strip `naga` from release binaries.
+/// No-op on non-Apple targets or when `metal-wgsl-compiler` is disabled.
+#[inline]
+pub fn register_metal_wgsl_compiler() {
+    #[cfg(all(target_vendor = "apple", feature = "metal-backend"))]
+    metal::register_wgsl_compiler();
+}
 
 /// Whether `device` belongs to Rune's native Apple Metal backend and allocates sampled textures
 /// in `MTLStorageMode::Shared` (physical Apple Silicon unified memory).

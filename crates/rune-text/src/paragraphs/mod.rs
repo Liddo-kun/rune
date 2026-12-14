@@ -19,15 +19,22 @@ use crate::Block;
 use crate::{Direction, Flow, TextInput};
 
 #[cfg(test)]
+mod blank_tests;
+#[cfg(test)]
 mod certified_tests;
 mod flow;
 mod keying;
 mod layout;
 mod lazy;
 #[cfg(test)]
+mod lazy_burst_tests;
+#[cfg(test)]
+mod lazy_splice_tests;
+#[cfg(test)]
 mod nowrap_tests;
 #[cfg(test)]
 mod piece_tests;
+mod splice;
 #[cfg(test)]
 mod splice_tests;
 #[cfg(test)]

@@ -463,7 +463,7 @@ impl Host {
         let (changed, quiet) = (changed || answered || offscreen_changed, quiet && !answered && !offscreen_changed);
         let untouched_before = self.win.as_ref().is_some_and(|w| w.loop_frame.is_untouched());
         if wake && !quiet && let Some(w) = &mut self.win { w.loop_frame.touched(); }
-        let urgent = requests.urgent || self.app.rt_mut().take_urgent_frame();
+        let urgent = requests.urgent || self.app.rt_mut().take_urgent_frame() || self.app.rt().patch_pending();
         let asked_hold = self.app.rt_mut().take_hold_frame();
         // A launcher's cached reveal draws nothing; a hidden one renders its changes hidden,
         // paced (`refresh_hidden`). A covered or minimised one runs them without asking for a
@@ -690,7 +690,9 @@ impl Host {
         { l.native.prime.stop(); }
         let was = self.life.cover(cover, on);
         l.backoff_step(BackoffEvent::Uncovered);
-        l.presented = None;
+        if was != self.life.covered() {
+            l.presented = None;
+        }
         let live = self.life.uncovered() && !l.minimized();
         if self.life.covered() {
             let _ = hold::step(&mut self.frame_hold, FrameHoldEvent::Reset);

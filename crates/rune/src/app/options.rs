@@ -12,6 +12,9 @@ macro_rules! app_setters {
     (@opt $( $(#[$m:meta])* $fn:ident ($a:ident : $T:ty) => $($f:ident).+; )*) => {
         $( $(#[$m])* #[inline] pub fn $fn(mut self, $a: $T) -> Self { self.$($f).+ = Some($a); self } )*
     };
+    (@opt_hook $( $(#[$m:meta])* $fn:ident ($a:ident : $T:ty) => $($f:ident).+ ; $hook:path; )*) => {
+        $( $(#[$m])* #[inline] pub fn $fn(mut self, $a: $T) -> Self { $hook(); self.$($f).+ = Some($a); self } )*
+    };
     (@flag $( $(#[$m:meta])* $fn:ident => $($f:ident).+; )*) => {
         $( $(#[$m])* #[inline] pub fn $fn(mut self) -> Self { self.$($f).+ = true; self } )*
     };
@@ -187,10 +190,13 @@ impl<S: 'static> App<S> {
         media_keys => runtime.media_keys;
     }
 
-    app_setters! { @box
-        /// Draw every frame of the app's window (and headless renders) through `compositor`
-        /// instead of Rune's default pass (see `compose`).
-        compositor(compositor: impl crate::compose::Compositor<S>) => compositor;
+    /// Draw every frame of the app's window (and headless renders) through `compositor`
+    /// instead of Rune's default pass (see `compose`).
+    #[inline]
+    pub fn compositor(mut self, compositor: impl crate::compose::Compositor<S>) -> Self {
+        crate::gpu::register_metal_wgsl_compiler();
+        self.compositor = Some(Box::new(compositor));
+        self
     }
 
     /// Draw every frame of the app's window (and headless renders) through a state-free

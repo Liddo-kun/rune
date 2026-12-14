@@ -65,6 +65,10 @@ pub(crate) struct MotionState {
     /// Cached from `TreeState::has_secure_nodes` in `apply_node_flags` so `record_rewind` skips
     /// per-node security checks when the tree contains zero secure nodes.
     pub(super) has_secure_nodes: bool,
+    /// Any animation source other than `AnimSource::TEXT_FILL` (including unflagged sources such
+    /// as `build_anim`, `drawn_rect_wrote`, edge scroll, reports, or host keyboard insets) kept
+    /// the last frame animating.
+    non_text_fill_animating: bool,
     pub(super) loops: HashMap<NodeId, rune_motion::LoopTrack>,
     /// Shadows removed from a staying element that are still fading out on `P_SHADOWS[slot]`.
     pub(in crate::runtime) retreating_shadows: HashMap<NodeId, Vec<RetreatingShadow>>,
@@ -85,6 +89,8 @@ pub(crate) struct MotionState {
     pub(super) flight_clips: flight_clip::FlightClips,
     pub(in crate::runtime) grows: HashMap<NodeId, GrowTrack>,
     pub(in crate::runtime) stacks: HashMap<NodeId, Stack>,
+    /// Reusable bottom-up traversal scratch for `step_growth` and `place_growth_rows` (zero per-frame allocs).
+    pub(in crate::runtime::motion) order_scratch: Vec<(usize, NodeId)>,
     /// The header each lifted fold shuts under, by the fold's id, which draws where it's laid out.
     pub(in crate::runtime) fold_headers: HashMap<NodeId, String>,
     /// Last `El::ride_bottom` vertical shift applied per node id, frozen across exit start so
@@ -150,6 +156,7 @@ impl MotionState {
             time_scaled: false,
             motion_needs_cause: false,
             has_secure_nodes: false,
+            non_text_fill_animating: false,
             loops: HashMap::default(),
             retreating_shadows: HashMap::default(),
             loop_wake: None,
@@ -159,6 +166,7 @@ impl MotionState {
             flight_clips: Default::default(),
             grows: HashMap::default(),
             stacks: HashMap::default(),
+            order_scratch: Vec::new(),
             fold_headers: HashMap::default(),
             ride_dy: HashMap::default(),
             reflow_widths: HashMap::default(),
@@ -201,6 +209,7 @@ impl MotionState {
             shrink_map(&mut stack.closing, 8);
             shrink_map(&mut stack.tops, 16);
             shrink_map(&mut stack.margins, 16);
+            shrink_map(&mut stack.nested_deficits, 8);
             shrink_map(&mut stack.pending_heights, 8);
             shrink_map(&mut stack.layout_slots, 16);
             shrink_map(&mut stack.pinned_after, 16);
@@ -211,6 +220,7 @@ impl MotionState {
             shrink_vec(&mut stack.shut_exits, 8);
         }
         shrink_map(&mut self.stacks, 16);
+        shrink_clear(&mut self.order_scratch, 16);
         self.fold_headers
             .retain(|id, _| node_index.contains_key(id));
         shrink_map(&mut self.fold_headers, 16);
@@ -427,6 +437,21 @@ impl MotionState {
     #[inline]
     pub(in crate::runtime) fn add_anim_sources(&mut self, bits: u16) {
         self.anim_sources |= bits;
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn non_text_fill_animating(&self) -> bool {
+        self.non_text_fill_animating
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn set_non_text_fill_animating(&mut self, animating: bool) {
+        self.non_text_fill_animating = animating;
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn or_non_text_fill_animating(&mut self, animating: bool) {
+        self.non_text_fill_animating |= animating;
     }
 
     #[inline]

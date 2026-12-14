@@ -34,6 +34,9 @@ impl NodeFlags {
     pub(in crate::runtime) const INERT: u32 = 1 << 17;
     /// Resolved layout direction is `Flow::Rtl` when set (`Flow::Ltr` when clear).
     const FLOW_RTL: u32 = 1 << 18;
+    /// Interior descendant of an offscreen definite-height scroll row whose inner layout and text
+    /// shaping are deferred until the row enters its scroll viewport's active window.
+    pub(in crate::runtime) const DEFERRED_OFFSCREEN: u32 = 1 << 19;
 
     pub(in crate::runtime) const IME_CURSOR: u32 = 1 << 20;
 
@@ -43,6 +46,8 @@ impl NodeFlags {
     /// Inside an `El::selection_enabled(false)` subtree (unless a descendant
     /// `El::selection_enabled(true)` reopens selection): its texts don't select.
     pub(in crate::runtime) const SELECTION_OFF: u32 = 1 << 23;
+    /// Inside an enclosing `.whole_rows()` column without crossing an overlay, portal, or scrollport.
+    pub(in crate::runtime) const IN_WHOLE_ROWS: u32 = 1 << 24;
 
     pub(in crate::runtime) const IN_FLOW: u32 = 1 << 25;
     pub(in crate::runtime) const COLLAPSING: u32 = 1 << 26;
@@ -67,6 +72,8 @@ impl NodeFlags {
         | Self::GROUP_FADE
         | Self::HIDDEN
         | Self::FLOW_RTL
+        | Self::DEFERRED_OFFSCREEN
+        | Self::IN_WHOLE_ROWS
         | Self::SELECTION_OFF
         | Self::IN_FLOW
         | Self::FREEZE_WHILE_SELECTED

@@ -3,14 +3,22 @@
 //! Linux (unless `segmenter-dictionaries` is enabled), `Intl.Segmenter` on web, and ICU4X's
 //! compiled dictionaries on Android and other native targets.
 
+mod grapheme;
 #[cfg(all(target_vendor = "apple", not(feature = "segmenter-dictionaries")))]
 mod macos;
 #[cfg(all(target_os = "linux", not(feature = "segmenter-dictionaries")))]
 mod unix;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(all(all(target_arch = "wasm32", target_os = "unknown"), feature = "web-browser"))]
 mod web;
 #[cfg(all(target_os = "windows", not(feature = "segmenter-dictionaries")))]
 mod win32;
+
+#[doc(hidden)]
+pub use grapheme::{
+    GraphemeIndices, Graphemes, WordBoundIndices, ceil_grapheme_boundary, floor_grapheme_boundary,
+    grapheme_indices, graphemes, next_grapheme_boundary, prev_grapheme_boundary,
+    split_word_bound_indices,
+};
 
 /// Installs the platform dictionary word segmenter into Parley.
 #[cfg(all(target_os = "windows", not(feature = "segmenter-dictionaries")))]
@@ -43,11 +51,15 @@ pub fn first_frame_presented() {
 }
 
 /// Installs the browser's `Intl.Segmenter` word segmenter into Parley.
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(all(all(target_arch = "wasm32", target_os = "unknown"), feature = "web-browser"))]
 #[doc(hidden)]
 pub fn install() {
     web::install();
 }
+
+#[cfg(all(all(target_arch = "wasm32", target_os = "unknown"), not(feature = "web-browser")))]
+#[doc(hidden)]
+pub fn install() {}
 
 /// Where each of `text`'s words ends, in order, the last at `text.len()` (empty for empty `text`):
 /// ICU4X's dictionaries on Android and other native targets (or when `segmenter-dictionaries` is
@@ -67,12 +79,21 @@ pub fn words(text: &str) -> Vec<usize> {
     {
         unix::words(text)
     }
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(all(all(target_arch = "wasm32", target_os = "unknown"), feature = "web-browser"))]
     {
         web::words(text)
     }
+    #[cfg(all(all(target_arch = "wasm32", target_os = "unknown"), not(feature = "web-browser"), not(feature = "segmenter-dictionaries")))]
+    {
+        use icu_segmenter::{WordSegmenter, options::WordBreakInvariantOptions};
+        WordSegmenter::new_for_non_complex_scripts(WordBreakInvariantOptions::default())
+            .segment_str(text)
+            .filter(|&b| b > 0)
+            .collect()
+    }
     #[cfg(not(any(
-        all(target_arch = "wasm32", target_os = "unknown"),
+        all(all(target_arch = "wasm32", target_os = "unknown"), feature = "web-browser"),
+        all(all(target_arch = "wasm32", target_os = "unknown"), not(feature = "web-browser"), not(feature = "segmenter-dictionaries")),
         all(
             any(target_os = "windows", target_vendor = "apple", target_os = "linux"),
             not(feature = "segmenter-dictionaries"),
@@ -743,6 +764,8 @@ pub(crate) mod win32_state {
     }
 }
 
+#[cfg(test)]
+mod grapheme_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

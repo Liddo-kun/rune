@@ -159,6 +159,7 @@ pub use layers::motion_blur::{LAYER_MOTION_BLUR_PARAM, LayerMotionBlurDraw, MAX_
 pub use layers::scroll_fade_blur::{LAYER_SCROLL_FADE_BLUR_PARAM, LayerScrollFadeBlurDraw, MIN_SCROLL_FADE_BLUR_PX, ScrollFadeBlurEdge, ScrollFadeExemptRange};
 pub use layers::{LayerStats, MAX_CACHE_DIM, can_tile_cache_bounds, tiled_cache_resident};
 pub use offscreen::{OFFSCREEN_FORMAT, OFFSCREEN_FORMAT_LINEAR, Offscreen};
+pub use pass::SplitFailure;
 pub use pass::blit::should_prefer_blit as should_prefer_backdrop_blit;
 #[cfg(target_arch = "wasm32")]
 pub use pipelines::cache::evict_by_id;
@@ -657,6 +658,30 @@ impl Renderer {
     #[doc(hidden)]
     pub fn make_scroll_fade_blur_composite(&self, device: &wgpu::Device) {
         layers::scroll_fade_blur::compile_composite_wgsl_now(device, &self.bind_layout, self.format);
+    }
+
+    /// Makes and drops the drop-shadow `R8Unorm` alpha blur pipeline from WGSL, for `regen_dxbc`.
+    #[doc(hidden)]
+    pub fn make_drop_shadow_alpha_blur(&self, device: &wgpu::Device) {
+        layers::drop_shadow::compile_blur_wgsl_now(device);
+    }
+
+    /// Makes and drops the drop-shadow composite pipeline from WGSL, for `regen_dxbc`.
+    #[doc(hidden)]
+    pub fn make_drop_shadow_composite(&self, device: &wgpu::Device) {
+        layers::drop_shadow::compile_composite_wgsl_now(device, &self.bind_layout, self.format);
+    }
+
+    /// Makes and drops the inline leaf cutout pipeline from WGSL, for `regen_dxbc`.
+    #[doc(hidden)]
+    pub fn make_cutout(&self, device: &wgpu::Device) {
+        layers::cutout::compile_wgsl_now(device, &self.bind_layout, self.format);
+    }
+
+    /// Makes and drops the motion-blur layer composite pipeline from WGSL, for `regen_dxbc`.
+    #[doc(hidden)]
+    pub fn make_motion_blur(&self, device: &wgpu::Device) {
+        layers::motion_blur::compile_wgsl_now(device, &self.bind_layout, self.format);
     }
 }
 
