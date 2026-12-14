@@ -1,5 +1,7 @@
 //! Page entries and the state they retain before and after runtime initialization.
 
+// UPSTREAM-DIVERGENCE: background polling for a paused or stopped activity (`background.rs`).
+mod background;
 mod lifecycle;
 
 use std::rc::Rc;

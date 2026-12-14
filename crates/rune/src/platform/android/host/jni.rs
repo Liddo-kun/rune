@@ -18,7 +18,7 @@ use jni_sys::{
 use crate::platform::android::bridge::{self, jni_clear_exception, jni_guard, jni_method};
 use crate::platform::android::ime_window::{ImeEdit, ImeWindow};
 use crate::platform::android::input::{self, MappedKey, TextInputAction};
-use crate::platform::android::machine::Event;
+use crate::platform::android::machine::{Effect, Event};
 use crate::platform::android::picker::PickAnswer;
 use crate::platform::android::selection::{self, Presentation};
 use crate::platform::android::{
@@ -579,6 +579,11 @@ unsafe extern "system" fn native_wake(env: *mut JNIEnv, this: jobject) {
             #[cfg(feature = "accessibility")]
             { host.stack.a11y_receive(&mut host.a11y); }
             if !host.state.resumed {
+                // UPSTREAM-DIVERGENCE: a paused or stopped activity draws no frame, so its pages
+                // poll here and keep their timers (`stack/background.rs`).
+                if let Some(secs) = host.stack.hidden_wake() {
+                    super::emit::apply_view_schedule(env, &host.bridge, Effect::ScheduleWakeAfter(secs));
+                }
                 let drained = host.stack.take_haptics();
                 drop(drained);
             }
