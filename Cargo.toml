@@ -82,6 +82,8 @@ members = [
     "examples/motion-bento/chaos",
     "examples/site-scenes",
     "examples/psychoscript-panel",
+    "examples/perf-bench",
+    "examples/shelf-bench",
 ]
 # Default cargo check/test targets: the core framework, libraries and theme.
 # Excludes examples/*, www/app, rune-psychoscript (optional pure-Rust JS scripting crate), rune-notify/rune-mac
@@ -210,8 +212,9 @@ rune-perf = { path = "crates/rune-perf" }
 rune-present = { path = "crates/rune-present" }
 rune-perf-monitor = { path = "crates/rune-perf-monitor" }
 rune-preview = { path = "crates/rune-preview" }
-rune-render = { path = "crates/rune-render", default-features = false }
 rune-ref = { path = "crates/rune-ref" }
+rune-register = { path = "crates/rune-register" }
+rune-render = { path = "crates/rune-render", default-features = false }
 rune-speech = { path = "crates/rune-speech" }
 rune-spell = { path = "crates/rune-spell", default-features = false }
 rune-staging = { path = "crates/rune-staging" }
@@ -274,12 +277,17 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Tests inherit dev (line tables, debug assertions, overflow checks) but compile optimised,
-# dependencies included: exhaustive walks and layout-heavy suites ran 10-20x slower unoptimised.
+# Tests keep debug assertions and overflow checks from dev, compile optimised (dependencies
+# included, as exhaustive walks and layout-heavy suites ran 10-20x slower unoptimised), and drop
+# debuginfo with 16 codegen units (matching CI's CARGO_PROFILE_TEST_DEBUG=0 / STRIP=debuginfo
+# overrides) to keep rustc/rust-lld memory and target disk usage lower on large test binaries.
 # opt-level 2, not 1: rustc 1.99.1 on aarch64 miscompiles a safe `#[derive(PartialEq)]` comparison
 # at opt-level 1 (rune-media's `video::phases::tests` fail on identical values; 0 and 2 pass).
 [profile.test]
 opt-level = 2
+debug = 0
+strip = "debuginfo"
+codegen-units = 16
 
 [profile.test.package."*"]
 opt-level = 2
@@ -297,7 +305,7 @@ opt-level = 0
 
 [profile.release]
 codegen-units = 16
-incremental = true
+strip = "symbols"
 
 # Keep the optional `math` sandbox interpreter compact (saves ~558 KiB in FAT-LTO release builds
 # with zero effect on the UI thread since math typesets on a background worker and caches results).
@@ -312,19 +320,21 @@ opt-level = "z"
 [profile.release.package.wasmparser]
 opt-level = "z"
 
-# Benchmarks and perf numbers. Same codegen as release, without incremental, which can move
-# frame timings. The runtime bench scripts refuse binaries built with any other profile.
+# Benchmarks and perf numbers. Same codegen as release, keeping symbols for profiling and
+# pinned flags for comparable timings. The runtime bench scripts refuse binaries built with any other profile.
 [profile.perf]
 inherits = "release"
 opt-level = 3
 codegen-units = 16
 lto = false
 debug = false
+strip = "none"
 incremental = false
 
 # `cargo bench` inherits release; scripts/check-reference-instructions.sh compares its instruction
-# counts across revisions.
+# counts across revisions (Gungraun/Callgrind needs symbols).
 [profile.bench]
+strip = "none"
 incremental = false
 
 [profile.rune-hot]

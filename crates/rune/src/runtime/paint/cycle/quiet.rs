@@ -110,6 +110,10 @@ impl RuntimeCore {
             || self.time_scale <= 0.0
             || self.paint.has_busy_retained_layers()
             || self
+                .motion
+                .scroll_hold_wake()
+                .is_some_and(|(due, _)| self.clock >= due)
+            || self
                 .edit
                 .caret_blink
                 .due()
@@ -228,7 +232,8 @@ impl RuntimeCore {
         if let Some(after) = self.text.mask_cache_frame(false) {
             self.schedule_wakes([after]);
         }
-        let mut patched = Vec::new();
+        let mut patched = std::mem::take(&mut self.paint.keep.cycles.quiet_patched);
+        patched.clear();
         self.sample_cycle_slots(&mut patched);
         self.apply_rotations(&turns, &mut patched);
         self.paint.apply_slides(
@@ -283,6 +288,8 @@ impl RuntimeCore {
         } else {
             self.sync_quiet_idle_upload_prefix(&patched, pre);
         }
+        patched.clear();
+        self.paint.keep.cycles.quiet_patched = patched;
         self.paint.record_idle_skip_hits(self.tree.nodes.len());
         let mut sources = 0u16;
         if self.motion.loops_active() {

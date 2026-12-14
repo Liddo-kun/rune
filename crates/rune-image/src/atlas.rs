@@ -26,23 +26,11 @@ pub use dirty::{DirtyAtlasRect, DirtyImages};
 pub use standalone::StandaloneUpload;
 
 pub const IMAGE_ATLAS_SIZE: u32 = 1024;
-/// Maximum retained atlas pages when evicting unshown slots across frames.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-pub const IMAGE_ATLAS_MAX_PAGES: usize = 10;
-/// Maximum retained atlas pages when evicting unshown slots across frames (tightened on browser `wasm32`).
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+/// Maximum retained atlas pages when evicting unshown slots across frames (4 full 1024×1024 pages = 16 MiB).
 pub const IMAGE_ATLAS_MAX_PAGES: usize = 4;
-/// Maximum retained decoded pixel bytes across atlas pages (40 MiB: 10 full 1024×1024 pages).
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-pub const IMAGE_ATLAS_MAX_BYTES: usize = 40 * 1024 * 1024;
-/// Maximum retained decoded pixel bytes across atlas pages (16 MiB on browser `wasm32`: exact 4 × 4 MiB match).
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+/// Maximum retained decoded pixel bytes across atlas pages (16 MiB: exact 4 × 4 MiB match).
 pub const IMAGE_ATLAS_MAX_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum retained slot entries in the atlas.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-pub const IMAGE_ATLAS_MAX_SLOTS: usize = 2560;
-/// Maximum retained slot entries in the atlas (tightened on browser `wasm32`).
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+/// Maximum retained slot entries in the atlas (256 64×64 slots per page × 4 pages).
 pub const IMAGE_ATLAS_MAX_SLOTS: usize = 1024;
 
 /// The largest texture side of any GPU that draws images in this process (`limit_side`).
@@ -62,11 +50,11 @@ pub fn max_side() -> u32 {
 #[doc(hidden)]
 pub const IMAGE_PAGE_START_ROWS: u32 = 64;
 /// Unshown frames a live (`strong_count > 0`) slot on pages `0..IMAGE_ATLAS_MAX_PAGES` stays
-/// resident before [`ImageAtlas::end_frame`] evicts it (scales with frame rate: ~3.6 s at 165 Hz,
-/// ~10 s at 60 Hz), keeping brief tab switches and flickers warm across pages without letting
-/// offscreen assets fragment pages indefinitely (still bounded by page/byte/slot caps and released
+/// resident before [`ImageAtlas::end_frame`] evicts it (~0.75 s at 120 Hz, ~1.5 s at 60 Hz),
+/// keeping brief tab switches and flickers warm across pages without letting offscreen assets
+/// fragment shelf pages indefinitely (still bounded by page/byte/slot caps and released
 /// immediately on [`ImageAtlas::rest`]).
-pub(crate) const UNSHOWN_GRACE_FRAMES: u64 = 600;
+pub(crate) const UNSHOWN_GRACE_FRAMES: u64 = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placed {
@@ -176,6 +164,8 @@ pub struct ImageAtlas {
     pub(super) unmanaged_pages: HashSet<usize>,
     /// Whether fallback per-atlas tail pages or unmanaged pages changed since last `sync_budget_pages`.
     pub(super) budget_pages_dirty: bool,
+    /// True after non-budgeted mutations skip budget-only indices; triggers one rebuild on reactivation.
+    pub(super) budget_indices_dirty: bool,
     /// Rust-heap gauge lease feeding `rune.image.caches` for CPU slot/page tables.
     gauge: procwatch::Lease,
     /// Frames copied in so far, used by the idle meter and tooltip overlay redraws to detect new
@@ -188,19 +178,19 @@ pub struct ImageAtlas {
     /// Number of times `place_at_inner` acquired `pixels.inner.frame`.
     #[cfg(test)]
     pub(crate) frame_locks: u64,
-    #[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
+    #[cfg(all(any(test, feature = "test-hooks"), not(all(target_arch = "wasm32", target_os = "unknown"))))]
     pub(super) test_gpu_epoch: u64,
 }
 
 impl ImageAtlas {
     #[inline]
     pub(crate) fn gpu_budget_active(&self) -> bool {
-        #[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
+        #[cfg(all(any(test, feature = "test-hooks"), not(all(target_arch = "wasm32", target_os = "unknown"))))]
         {
-            crate::residency::gpu_budget_active()
-                && crate::gpu_upload::test_scope::is_epoch_active(self.test_gpu_epoch)
+            let ae = crate::gpu_upload::test_scope::active_epoch();
+            crate::residency::gpu_budget_active() && (ae == 0 || self.test_gpu_epoch == ae)
         }
-        #[cfg(not(all(test, not(all(target_arch = "wasm32", target_os = "unknown")))))]
+        #[cfg(not(all(any(test, feature = "test-hooks"), not(all(target_arch = "wasm32", target_os = "unknown")))))]
         {
             crate::residency::gpu_budget_active()
         }
@@ -450,7 +440,7 @@ impl ImageAtlas {
             };
         }
         // Standalone per-image multi-mip RGBA8 placement for decoded still images above the
-        // small-image threshold (> 256 px) or explicitly warmed with `Image::warm()`.
+        // small-image threshold (> 512 px) or explicitly warmed with `Image::warm()`.
         enum StandaloneDispatch {
             Retained(Arc<crate::Decoded>),
             GpuOnly(Arc<crate::GpuOnlyImage>, Option<Arc<crate::Decoded>>),

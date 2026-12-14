@@ -62,7 +62,9 @@ impl TextSystem {
     }
 
     /// commits, and older ones via 2-segment scan-resistant SLRU within the shared
-    /// `layouts + paragraphs` budget (`STALE_BYTES`) and secondary budgets
+    /// `layouts + paragraphs` budget (`STALE_BYTES`) — capping unreferenced single-hit
+    /// probationary entries to `PROB_STALE_BYTES` and aging them out after `PROB_MAX_AGE_COMMITS`
+    /// commits with immediate `LayoutPool` recycling — plus secondary budgets
     /// (`STALE_ELISION_BYTES`, `STALE_RUN_BYTES`).
     pub fn end_commit(&mut self) {
         let g = self.generation;
@@ -201,6 +203,7 @@ impl TextSystem {
         if clear_probe_and_pool {
             self.layouts.clear_hints();
             self.layouts.clear_recycled();
+            self.paragraphs.clear_ghost();
         }
         let layouts_before = self.layouts.len();
         if self.generation > 0 {
@@ -284,6 +287,11 @@ impl TextSystem {
                 }
             }
         }
+        match mode {
+            TrimMode::IdleRest | TrimMode::LocalMeasurer => self.grid_layouts.trim_idle(),
+            TrimMode::ColdTrim => self.grid_layouts.trim_cold(),
+            TrimMode::ActiveSoft => self.grid_layouts.trim_active_soft(),
+        }
         fn shrink_cache<T>(c: &mut Cache<T>, floor: usize) {
             let cap = c.len().saturating_add(c.len() >> 2).max(floor);
             if c.capacity() > cap {
@@ -297,6 +305,9 @@ impl TextSystem {
         self.last_paragraphs = None;
         self.last_diff = None;
         self.line_scan = None;
+        if matches!(mode, TrimMode::IdleRest | TrimMode::ColdTrim) {
+            self.layouts.clear_l1();
+        }
         shrink_cache(&mut self.layouts, 64);
         shrink_cache(&mut self.paragraphs, 32);
         shrink_cache(&mut self.elisions, 32);
@@ -379,6 +390,11 @@ impl TextSystem {
             for e in self.elisions.values() {
                 if Rc::strong_count(&e.value.layout) == 1 && Rc::weak_count(&e.value.layout) > 0 {
                     cache_only.insert(Rc::as_ptr(&e.value.layout).addr());
+                }
+            }
+            for e in self.grid_layouts.values() {
+                if Rc::strong_count(&e.value) == 1 && Rc::weak_count(&e.value) > 0 {
+                    cache_only.insert(Rc::as_ptr(&e.value).addr());
                 }
             }
             self.glyph_cache

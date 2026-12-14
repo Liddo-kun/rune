@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use rune_core::HashMap;
 
-use super::{Cache, Entry, LAYOUT_BASE, LAYOUT_PER_BYTE, LAYOUTS_GAUGE, ShapeIndex};
+use super::{Cache, CacheValue, Entry, LAYOUTS_GAUGE, LayoutTracker, ShapeIndex, layout_heap_bytes};
 use crate::{Ink, Layout, ParagraphLayout};
 
 /// Maximum single-owner `parley::Layout<Ink>` buffers held in the recycle pool.
@@ -42,10 +42,13 @@ impl LayoutPool {
         }
     }
 
-    fn remember_owned_cap(pool: &mut Option<Box<Self>>, rc: &Rc<Layout<Ink>>, text_len: usize, cap: usize) {
-        let est = text_len
-            .saturating_mul(LAYOUT_PER_BYTE)
-            .saturating_add(LAYOUT_BASE);
+    fn remember_owned_cap(
+        pool: &mut Option<Box<Self>>,
+        rc: &Rc<Layout<Ink>>,
+        _text_len: usize,
+        cap: usize,
+    ) {
+        let est = layout_heap_bytes(rc);
         if cap <= est {
             return;
         }
@@ -106,12 +109,7 @@ impl LayoutPool {
             if count >= RECYCLE_POOL_MAX_SLOTS || budget == 0 {
                 continue;
             }
-            let est = p
-                .end_byte()
-                .saturating_sub(p.start_byte())
-                .saturating_mul(LAYOUT_PER_BYTE)
-                .saturating_add(LAYOUT_BASE);
-            let cost = est.max(retained);
+            let cost = layout_heap_bytes(&p.layout).max(retained);
             if cost <= budget && Self::push_rc_deferred(pool, p.layout, cost) {
                 budget -= cost;
                 count += 1;
@@ -188,6 +186,11 @@ impl Cache<Rc<Layout<Ink>>> {
     }
 
     #[inline]
+    pub(crate) fn take_owned_cap(&mut self, rc: &Rc<Layout<Ink>>) -> usize {
+        LayoutPool::take_owned_cap(&mut self.recycle, rc)
+    }
+
+    #[inline]
     pub(super) fn sync_recycled_gauge(&mut self) {
         if let Some(pool) = self.recycle.as_mut() {
             pool.sync_gauge();
@@ -203,10 +206,15 @@ impl Cache<Rc<Layout<Ink>>> {
         let Some(e) = self.map.remove(k) else {
             return;
         };
+        if let Some(l1) = self.l1.as_deref_mut() {
+            l1.evict_slot(*k);
+        }
+        self.l1_len = self.map.len();
         self.bytes -= e.cost as u64;
         self.sync_gauge();
         shapes.note_evicted(e.shape, *k);
         layout_ids.forget(&e.value);
+        self.tracker.with_mut(|tr| e.value.tracker_release(tr));
         LayoutPool::push_rc_deferred(&mut self.recycle, e.value, e.cost as usize);
         self.sync_recycled_gauge();
     }
@@ -219,14 +227,35 @@ impl Cache<Rc<Layout<Ink>>> {
         mut keep: impl FnMut(&u64, &mut Entry<Rc<Layout<Ink>>>) -> bool,
     ) {
         let mut evicted = false;
-        for (k, e) in self.map.extract_if(|k, e| !keep(k, e)) {
-            self.bytes -= e.cost as u64;
-            evicted = true;
-            shapes.note_evicted(e.shape, k);
-            layout_ids.forget(&e.value);
-            if recycle {
-                LayoutPool::push_rc_deferred(&mut self.recycle, e.value, e.cost as usize);
+        let tracker = &self.tracker;
+        let map = &mut self.map;
+        let bytes = &mut self.bytes;
+        let pool = &mut self.recycle;
+        let l1 = &mut self.l1;
+        let mut release = |mut tr: Option<&mut LayoutTracker>| {
+            for (k, e) in map.extract_if(|k, e| !keep(k, e)) {
+                *bytes -= e.cost as u64;
+                evicted = true;
+                if let Some(l1) = l1.as_deref_mut() {
+                    l1.evict_slot(k);
+                }
+                shapes.note_evicted(e.shape, k);
+                layout_ids.forget(&e.value);
+                if let Some(tr) = tr.as_deref_mut() {
+                    e.value.tracker_release(tr);
+                }
+                if recycle {
+                    LayoutPool::push_rc_deferred(pool, e.value, e.cost as usize);
+                }
             }
+            if let Some(tr) = tr {
+                tr.prune_detached();
+            }
+        };
+        if let Some(rc) = &tracker.0 {
+            release(Some(&mut *rc.borrow_mut()));
+        } else {
+            release(None);
         }
         if evicted {
             self.sync_gauge();
@@ -246,15 +275,31 @@ impl Cache<Rc<ParagraphLayout>> {
         mut keep: impl FnMut(&u64, &mut Entry<Rc<ParagraphLayout>>) -> bool,
     ) {
         let mut evicted = Vec::new();
-        for (_, e) in self.map.extract_if(|k, e| !keep(k, e)) {
-            self.bytes -= e.cost as u64;
-            evicted.push(e.value);
+        let tracker = &self.tracker;
+        let map = &mut self.map;
+        let bytes = &mut self.bytes;
+        let mut release = |mut tr: Option<&mut LayoutTracker>| {
+            for (_, e) in map.extract_if(|k, e| !keep(k, e)) {
+                *bytes -= e.cost as u64;
+                if let Some(tr) = tr.as_deref_mut() {
+                    e.value.tracker_release(tr);
+                }
+                evicted.push(e.value);
+            }
+            if let Some(tr) = tr {
+                tr.prune_detached();
+            }
+        };
+        if let Some(rc) = &tracker.0 {
+            release(Some(&mut *rc.borrow_mut()));
+        } else {
+            release(None);
         }
         if evicted.is_empty() {
             return;
         }
-        // Release active paragraph gauge bytes before admitting recycled inner `Layout<Ink>`
-        // buffers into `LayoutPool` so `LAYOUTS_GAUGE` never double-counts evicted entries.
+        // Active paragraph gauge bytes are already released above before admitting recycled inner
+        // `Layout<Ink>` buffers into `LayoutPool` so `LAYOUTS_GAUGE` never double-counts.
         self.sync_gauge();
         if recycle {
             for para in evicted {
@@ -275,3 +320,7 @@ impl Cache<Rc<ParagraphLayout>> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pool_tests.rs"]
+mod tests;

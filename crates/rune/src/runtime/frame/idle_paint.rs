@@ -62,7 +62,7 @@ impl RuntimeCore {
         for keep in self.scroll.requests.keeps() {
             if let Some(hold) = &keep.hold
                 && (hold.just_finished_give
-                    || hold.just_finished_shut
+                    || hold.just_finished_shut_frames > 0
                     || self.fold_header_giving(&hold.path)
                     || self.fold_header_shut(&hold.path))
             {
@@ -88,10 +88,12 @@ impl RuntimeCore {
             let Some(st) = self.scroll.scrolls.get(&self.tree.nodes[s].id) else {
                 return false;
             };
+            if self.pointer.touch_scroll().is_some() {
+                return false;
+            }
             if st.moving()
                 || st.direct()
                 || st.coast() != 0.0
-                || st.held
                 || st.nudge.due().is_some()
                 || st.slack.moving()
                 || st.slack.height() == 0.0
