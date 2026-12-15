@@ -62,9 +62,9 @@ pub use drag::DraggedSlice;
 #[doc(hidden)]
 pub use history::History;
 pub use html::{HtmlImage, HtmlOptions, HtmlPill, IMAGE_FALLBACK_LABEL};
-pub use ime::{Clause, Ime};
+pub use ime::{Clause, Ime, ImeText};
 #[doc(hidden)]
-pub use ime::{IME_WINDOW_BYTES, ImeText};
+pub use ime::IME_WINDOW_BYTES;
 pub use keys::{Key, KeyEvent, KeyModifierState, KeyPlatform, KeySide, MediaKey, Modifier, Mods};
 #[doc(hidden)]
 pub use keys::{ALT, CTRL, HYPER, PRIMARY, SHIFT, SUPER, fold, held};
@@ -72,9 +72,9 @@ pub use model::{
     Block, CodeBlockStyle, MAX_HEADING_LEVEL, MAX_LIST_LEVEL, Mark, MarkRange, ParagraphInfo,
     RichStyle,
 };
-pub use multi_caret::Caret;
+pub use multi_caret::{Caret, SavedCaret};
 #[doc(hidden)]
-pub use multi_caret::{CaretStamp, SavedCaret};
+pub use multi_caret::CaretStamp;
 #[doc(hidden)]
 pub use replace::{next_char, prev_backspace, prev_char};
 pub use secret::{SecretInput, SecretString, SecretVisibility};
