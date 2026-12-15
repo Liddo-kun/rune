@@ -70,7 +70,6 @@ fn flatten_node<E: FlattenEl>(
         && t.memo_ctx.committing
         && el_ref.cold.is_empty()
         && !el_ref.cold.has_memo()
-        && el_ref.key.as_deref().is_some()
         && let Some(reused) = try_reuse_plain_same_slot(el_ref, at, t)
     {
         return reused;
@@ -593,6 +592,7 @@ fn flatten_node<E: FlattenEl>(
         freeze_while_selected,
     );
     node_flags.set(types::NodeFlags::IN_SECURE, in_secure);
+    types::reserve_quarter_octave(t.nodes, 1);
     t.nodes.push(Node {
         id,
         path,

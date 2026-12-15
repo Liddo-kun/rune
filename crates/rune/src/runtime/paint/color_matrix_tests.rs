@@ -13,7 +13,7 @@ use crate::color_matrix::ColorMatrix;
 use crate::render::cpu_boot::{self, Scene, Target};
 use crate::render::{KIND_GRADIENT, KIND_LAYER, KIND_RADIAL, KIND_RECT, KIND_SHADOW, LAYER_DROP_SHADOW_PARAM, pack_u64_f32};
 use crate::runtime::commit::memo_reuse::same_visual;
-use crate::runtime::paint::inh::{Inh, InhCold, inh_keys};
+use crate::runtime::paint::inh::{Inh, InhCold, InhMod, inh_keys};
 use crate::{Cx, El, Env, PaintCommand, Runtime, Shadow, col, el, text};
 
 fn approx(a: f32, b: f32, eps: f32) -> bool {
@@ -53,7 +53,7 @@ fn struct_sizes_and_cold_allocation_invariants_hold() {
     #[cfg(target_pointer_width = "64")]
     {
         assert_eq!(std::mem::size_of::<El>(), 160, "El must remain 160 bytes");
-        assert_eq!(std::mem::size_of::<crate::runtime::Node>(), 144, "Node must remain 144 bytes");
+        assert_eq!(std::mem::size_of::<crate::runtime::Node>(), 136, "Node must remain 136 bytes");
         assert_eq!(std::mem::size_of::<crate::el::Visual>(), 32, "Visual must remain 32 bytes");
         assert!(std::mem::size_of::<crate::Tx>() <= 400, "Tx grew past 400 bytes: {}", std::mem::size_of::<crate::Tx>());
         assert!(std::mem::size_of::<Inh>() <= 96, "Inh grew past 96 bytes: {}", std::mem::size_of::<Inh>());
@@ -111,11 +111,11 @@ fn plain_tree_allocates_zero_inh_cold_and_inh_keys_track_color_matrix() {
     let mut a = InhCold::DEFAULT;
     let mut b = InhCold::DEFAULT;
     let no_clips = (crate::render::NO_CLIP, crate::render::NO_CLIP);
-    let k_default = inh_keys(&inh, &InhCold::DEFAULT, true, no_clips);
+    let k_default = inh_keys(&inh, &InhMod::DEFAULT, &InhCold::DEFAULT, true, no_clips);
     a.color_matrix = Some(ColorMatrix::grayscale(1.0));
     b.color_matrix = Some(ColorMatrix::sepia(1.0));
-    let ka = inh_keys(&inh, &a, false, no_clips);
-    let kb = inh_keys(&inh, &b, false, no_clips);
+    let ka = inh_keys(&inh, &InhMod::DEFAULT, &a, false, no_clips);
+    let kb = inh_keys(&inh, &InhMod::DEFAULT, &b, false, no_clips);
     assert_ne!(k_default, ka);
     assert_ne!(ka, kb);
 }

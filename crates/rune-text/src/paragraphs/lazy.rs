@@ -203,6 +203,45 @@ struct FillOutcome {
     unclean_added: u32,
 }
 
+struct FillReuseSlot {
+    key: u64,
+    start: u32,
+    end: u32,
+    flow: Flow,
+    height: f32,
+    widths: [f32; 2],
+    base_clean: bool,
+    layout: Rc<Layout<Ink>>,
+}
+
+fn resolve_fill_cost(
+    pl: &ParagraphLayout,
+    new_id: types::ParagraphLayoutId,
+    out: &FillOutcome,
+    lazy: &mut Rc<Lazy>,
+) -> usize {
+    match out.stats {
+        Some((sb, sc)) => {
+            if out.left {
+                Rc::make_mut(lazy).cost_stats = (new_id, sb, sc);
+            }
+            let c = ParagraphLayout::cache_cost_from_stats(pl.paragraphs.len(), sb, sc);
+            #[cfg(debug_assertions)]
+            if pl.paragraphs.len() <= 1024 {
+                debug_assert_eq!(c, pl.cache_cost_parts_uncounted().0);
+            }
+            c
+        }
+        None => {
+            let (c, sb, sc, extra_bytes) = pl.cache_cost_parts();
+            if out.left && extra_bytes == 0 {
+                Rc::make_mut(lazy).cost_stats = (new_id, sb, sc);
+            }
+            c
+        }
+    }
+}
+
 #[inline]
 fn update_top2_for_replace(
     top2: &mut Option<types::Top2Width>,
@@ -346,13 +385,7 @@ impl TextSystem {
         };
         let out = self.fill_paragraphs_core(&mut paragraphs, &lazy, meta, budget, rows, reach);
         let new_id = types::ParagraphLayoutId::next();
-        let next_lazy = out.left.then(|| {
-            if let Some((sb, sc)) = out.stats {
-                Rc::make_mut(&mut lazy).cost_stats = (new_id, sb, sc);
-            }
-            lazy
-        });
-        let built = Rc::new(laid.with_filled(
+        let mut raw_built = laid.with_filled(
             new_id,
             paragraphs,
             out.width_top2,
@@ -360,21 +393,15 @@ impl TextSystem {
             out.exact_int_y,
             out.height,
             self.shaped_epoch,
-            next_lazy,
+            None,
             out.unclean_added,
-        ));
+        );
+        let cost = resolve_fill_cost(&raw_built, new_id, &out, &mut lazy);
+        if out.left {
+            raw_built.lazy = Some(lazy);
+        }
+        let built = Rc::new(raw_built);
         let g = self.generation;
-        let cost = match out.stats {
-            Some((sb, sc)) => {
-                let c = ParagraphLayout::cache_cost_from_stats(built.paragraphs.len(), sb, sc);
-                #[cfg(debug_assertions)]
-                if built.paragraphs.len() <= 1024 {
-                    debug_assert_eq!(c, built.cache_cost());
-                }
-                c
-            }
-            None => built.cache_cost(),
-        };
         if let Some(k) = built.keyed.as_ref() { k.cost_units.set(cost.min(u32::MAX as usize) as u32); }
         let promoted = self.paragraphs.get(&cache_key).is_some_and(Entry::is_promoted);
         self.paragraphs.insert(cache_key, Entry::new(built.clone(), g, cost, built.whole).with_promoted(promoted));
@@ -453,23 +480,10 @@ impl TextSystem {
                 debug_assert_eq!(k.unclean_shaped, actual);
             }
         }
+        let cost = resolve_fill_cost(pl, new_id, &out, &mut lazy);
         if out.left {
-            if let Some((sb, sc)) = out.stats {
-                Rc::make_mut(&mut lazy).cost_stats = (new_id, sb, sc);
-            }
             pl.lazy = Some(lazy);
         }
-        let cost = match out.stats {
-            Some((sb, sc)) => {
-                let c = ParagraphLayout::cache_cost_from_stats(pl.paragraphs.len(), sb, sc);
-                #[cfg(debug_assertions)]
-                if pl.paragraphs.len() <= 1024 {
-                    debug_assert_eq!(c, pl.cache_cost());
-                }
-                c
-            }
-            None => pl.cache_cost(),
-        };
         if let Some(k) = pl.keyed.as_ref() { k.cost_units.set(cost.min(u32::MAX as usize) as u32); }
         let whole = pl.whole;
         let g = self.generation;
@@ -509,14 +523,15 @@ impl TextSystem {
         let mut bwd = paragraphs[..mid].iter().rposition(|p| !p.is_shaped());
         let mut stats = (lazy.cost_stats.0 == meta.old_id)
             .then_some((lazy.cost_stats.1, lazy.cost_stats.2));
-        let (mut w_top2, mut fw_top2, prev_exact_int_y) = match (meta.prev_metrics, stats.is_some()) {
-            (Some((wt, fwt, ex)), true) => (Some(wt), Some(fwt), ex),
-            (Some((_, _, ex)), false) => (None, None, ex),
-            (None, _) => (None, None, false),
+        let (mut w_top2, mut fw_top2, prev_exact_int_y) = match meta.prev_metrics {
+            Some((wt, fwt, ex)) => (Some(wt), Some(fwt), ex),
+            None => (None, None, false),
         };
         let (mut moved, mut shaped_any, mut all_single_line) = (false, false, true);
         let mut unclean_added = 0u32;
         let can_mark_clean = !meta.has_widgets && meta.text_indent == 0.0 && meta.line_layouts.is_empty() && self.script_fallbacks.is_empty() && !self.has_measurer();
+        let can_share_fill = !meta.has_widgets && meta.hanging_indent.is_none() && !lazy.byte_order;
+        let mut reuse_slots: [Option<FillReuseSlot>; 4] = [const { None }; 4];
         loop {
             if shaped_any && start.elapsed() >= budget { break; }
             let k = match (fwd, bwd) {
@@ -532,6 +547,7 @@ impl TextSystem {
                 debug_assert!(added >= 1);
                 update_top2_for_replace(&mut w_top2, old_widths[0], lines.iter().map(|q| q.widths[0]));
                 update_top2_for_replace(&mut fw_top2, old_widths[1], lines.iter().map(|q| q.widths[1]));
+                types::reserve_paragraph_growth(paragraphs, added.saturating_sub(1));
                 paragraphs.splice(k..k + 1, lines);
                 let delta = added - 1;
                 if k < mid {
@@ -563,26 +579,64 @@ impl TextSystem {
             let (ps, pe) = (p.start_byte(), p.end_byte());
             let old_widths = p.widths;
             let words = lazy.content.slice(ps..pe);
-            let spans: Vec<Span> = spans_in(&lazy.spans, ps, pe, &[], lazy.disjoint_spans).collect();
-            let dir = if lazy.byte_order { TextDir::ByteOrder } else { TextDir::Fixed(p.flow()) };
-            let para_in = TextInput { shape_key: Some(p.key), text_indent: para_indent, hanging_indent: meta.hanging_indent, line_layouts: para_ll, element_features: &lazy.element_features, mono_tab_columns: lazy.mono_tab_columns, wrap_anywhere: lazy.wrap_anywhere, dir, ..TextInput::plain(&words, &spans, lazy.style) };
-            let l = self.layout_input(&para_in, lazy.scale, meta.max_width, meta.align, Keep::Owned);
-            let new_widths = [l.width(), l.full_width()];
-            moved |= l.height() != p.height;
-            all_single_line &= l.len() <= 1;
-            let base_clean = meta.primary_face.is_some_and(|pf| {
-                fallback_retain::is_paragraph_base_clean(&l, &words, pf, can_mark_clean && spans.is_empty())
-            });
+            let spans: Vec<Span> = if lazy.spans.is_empty() {
+                Vec::new()
+            } else {
+                spans_in(&lazy.spans, ps, pe, &[], lazy.disjoint_spans).collect()
+            };
+            let row_shareable = can_share_fill && para_indent == 0.0 && para_ll.is_empty() && ps < pe && pe - ps <= 256;
+            let slot_idx = (p.key as usize) & 3;
+            let hit = if row_shareable && spans.is_empty() {
+                reuse_slots[slot_idx]
+                    .as_ref()
+                    .filter(|slot| {
+                        slot.key == p.key
+                            && (slot.end - slot.start) as usize == pe - ps
+                            && slot.flow == p.flow()
+                            && lazy.content.slice(slot.start as usize..slot.end as usize) == words
+                    })
+                    .map(|slot| (slot.height, slot.widths, slot.base_clean, Rc::clone(&slot.layout)))
+            } else {
+                None
+            };
+            let (new_height, new_widths, base_clean, l) = if let Some(reused) = hit {
+                reused
+            } else {
+                let dir = if lazy.byte_order { TextDir::ByteOrder } else { TextDir::Fixed(p.flow()) };
+                let para_in = TextInput { shape_key: Some(p.key), text_indent: para_indent, hanging_indent: meta.hanging_indent, line_layouts: para_ll, element_features: &lazy.element_features, mono_tab_columns: lazy.mono_tab_columns, wrap_anywhere: lazy.wrap_anywhere, dir, ..TextInput::plain(&words, &spans, lazy.style) };
+                let l = self.layout_input(&para_in, lazy.scale, meta.max_width, meta.align, Keep::Owned);
+                let new_height = l.height();
+                let new_widths = [l.width(), l.full_width()];
+                let single_line = l.len() <= 1;
+                all_single_line &= single_line;
+                let base_clean = meta.primary_face.is_some_and(|pf| {
+                    fallback_retain::is_paragraph_base_clean(&l, &words, pf, can_mark_clean && spans.is_empty())
+                });
+                if let Some((sb, sc)) = &mut stats {
+                    *sb += pe - ps;
+                    *sc += 1;
+                }
+                if row_shareable && spans.is_empty() && single_line {
+                    reuse_slots[slot_idx] = Some(FillReuseSlot {
+                        key: p.key,
+                        start: p.start,
+                        end: p.end,
+                        flow: p.flow(),
+                        height: new_height,
+                        widths: new_widths,
+                        base_clean,
+                        layout: Rc::clone(&l),
+                    });
+                }
+                (new_height, new_widths, base_clean, l)
+            };
+            moved |= new_height != p.height;
             if !base_clean {
                 unclean_added = unclean_added.saturating_add(1);
             }
-            (p.height, p.widths, p.layout) = (l.height(), new_widths, l);
+            (p.height, p.widths, p.layout) = (new_height, new_widths, l);
             p.set_shaped(true);
             p.set_base_clean(base_clean);
-            if let Some((sb, sc)) = &mut stats {
-                *sb += pe - ps;
-                *sc += 1;
-            }
             update_top2_for_replace(&mut w_top2, old_widths[0], std::iter::once(new_widths[0]));
             update_top2_for_replace(&mut fw_top2, old_widths[1], std::iter::once(new_widths[1]));
             if fwd == Some(k) {
@@ -613,7 +667,7 @@ impl TextSystem {
             };
             #[cfg(debug_assertions)]
             if paragraphs.len() <= 1024 {
-                debug_assert_eq!((wt, fwt), types::Top2Width::scan_paragraphs(paragraphs));
+                debug_assert_eq!((wt, fwt), types::Top2Width::scan_paragraphs_uncounted(paragraphs));
             }
             (meta.old_height, wt, fwt, prev_exact_int_y && !meta.has_widgets)
         } else {

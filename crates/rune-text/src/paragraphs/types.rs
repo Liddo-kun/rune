@@ -6,7 +6,7 @@ mod piece;
 mod pool;
 pub(super) use piece::{inside, no_wrap_ranges_in, pills_in, shaped, span_boxes_in, span_styles_in, spans_in};
 pub(crate) use pool::clear_paragraph_vec_pool;
-pub(super) use pool::{recycle_paragraph_vec, take_paragraph_vec};
+pub(super) use pool::{recycle_paragraph_vec, reserve_paragraph_growth, take_paragraph_vec};
 
 /// A text node's layout: one paragraph layout, a multi-column flow over one layout, or a
 /// by-paragraph field's stack of them.
@@ -89,6 +89,16 @@ pub struct PlacedLineWidget {
     pub height: f32,
 }
 
+#[cfg(test)]
+thread_local! {
+    static TOP2_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CACHE_COST_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[inline] fn note_top2_scan() { #[cfg(test)] TOP2_SCANS.with(|c| c.set(c.get().saturating_add(1))); }
+#[cfg(test)] pub(super) fn take_top2_scans() -> usize { TOP2_SCANS.with(|c| c.replace(0)) }
+#[inline] fn note_cache_cost_scan() { #[cfg(test)] CACHE_COST_SCANS.with(|c| c.set(c.get().saturating_add(1))); }
+#[cfg(test)] pub(super) fn take_cache_cost_scans() -> usize { CACHE_COST_SCANS.with(|c| c.replace(0)) }
+
 /// Top-two paragraph width summary (`max`, strictly narrower `second`, and `max_count` holders of
 /// `max`) so shrinking the widest paragraph on Backspace resolves the new document max in O(1)
 /// without scanning every paragraph.
@@ -113,7 +123,7 @@ impl Top2Width {
         }
     }
 
-    pub(super) fn scan_paragraphs(paragraphs: &[Paragraph]) -> (Self, Self) {
+    pub(super) fn scan_paragraphs_uncounted(paragraphs: &[Paragraph]) -> (Self, Self) {
         let (mut w, mut fw) = (Self::default(), Self::default());
         for p in paragraphs {
             w.push(p.widths[0]);
@@ -121,6 +131,8 @@ impl Top2Width {
         }
         (w, fw)
     }
+
+    pub(super) fn scan_paragraphs(paragraphs: &[Paragraph]) -> (Self, Self) { note_top2_scan(); Self::scan_paragraphs_uncounted(paragraphs) }
 
     pub(super) fn try_update(
         self,
@@ -416,33 +428,54 @@ impl ParagraphLayout {
         if let Some(lazy) = self.lazy.as_deref() && lazy.cost_stats.0 == self.id {
             let cost = Self::cache_cost_from_stats(self.paragraphs.len(), lazy.cost_stats.1, lazy.cost_stats.2);
             #[cfg(debug_assertions)]
-            if self.paragraphs.len() <= 1024 { debug_assert_eq!(cost, self.cache_cost()); }
+            if self.paragraphs.len() <= 1024 { debug_assert_eq!(cost, self.cache_cost_parts_uncounted().0); }
             return cost;
         }
         self.cache_cost()
     }
 
-    /// Cache cost in `LAYOUT_PER_BYTE` units: shaped text bytes plus one `LAYOUT_BASE` (`32`)
-    /// per extra unique shaped paragraph plus the `Paragraph` vec and boxed `ParagraphExtra`.
-    pub(super) fn cache_cost(&self) -> usize {
+    /// O(1) cache cost when `self.lazy` already tracks exact `cost_stats` for `self.id`; otherwise
+    /// computes exact parts once and seeds `self.lazy.cost_stats` when `extra_bytes == 0`.
+    pub(super) fn resolve_and_seed_cache_cost(&mut self) -> usize {
+        if self.keyed.as_ref().is_some_and(|k| k.cost_units.get() != 0) && let Some(lazy) = self.lazy.as_deref() && lazy.cost_stats.0 == self.id {
+            let cost = Self::cache_cost_from_stats(self.paragraphs.len(), lazy.cost_stats.1, lazy.cost_stats.2);
+            #[cfg(debug_assertions)]
+            if self.paragraphs.len() <= 1024 { debug_assert_eq!(cost, self.cache_cost_parts_uncounted().0); }
+            return cost;
+        }
+        let (cost, bytes, distinct_n, extra_bytes) = self.cache_cost_parts();
+        if extra_bytes == 0 && let Some(lz) = self.lazy.as_mut() && let Some(lz_mut) = Rc::get_mut(lz) {
+            lz_mut.cost_stats = (self.id, bytes, distinct_n);
+        }
+        cost
+    }
+
+    pub(super) fn cache_cost_parts_uncounted(&self) -> (usize, usize, usize, usize) {
         let (mut seen_buf, mut seen_len) = ([0usize; 4], 0usize);
         let mut seen_overflow: Option<rustc_hash::FxHashSet<usize>> = None;
         let (mut bytes, mut n, mut extra_bytes) = (0usize, 0usize, 0usize);
         for p in self.paragraphs.iter() {
             extra_bytes += p.extra_bytes();
             if !p.is_shaped() { continue; }
-            bytes += p.end_byte() - p.start_byte();
-            if p.start == p.end {
+            if Rc::strong_count(&p.layout) > 1 {
                 let addr = Rc::as_ptr(&p.layout).addr();
                 if seen_buf[..seen_len].contains(&addr) { continue; }
                 if seen_len < seen_buf.len() { seen_buf[seen_len] = addr; seen_len += 1; }
                 else if !seen_overflow.get_or_insert_with(rustc_hash::FxHashSet::default).insert(addr) { continue; }
             }
+            bytes += p.end_byte() - p.start_byte();
             n += 1;
         }
         let meta_bytes = self.paragraphs.len() * size_of::<Paragraph>() + extra_bytes;
-        bytes + n.saturating_sub(1) * 32 + meta_bytes.div_ceil(64)
+        let cost = bytes + n.saturating_sub(1) * 32 + meta_bytes.div_ceil(64);
+        (cost, bytes, n, extra_bytes)
     }
+
+    pub(super) fn cache_cost_parts(&self) -> (usize, usize, usize, usize) { note_cache_cost_scan(); self.cache_cost_parts_uncounted() }
+
+    /// Cache cost in `LAYOUT_PER_BYTE` units: shaped text bytes plus one `LAYOUT_BASE` (`32`)
+    /// per extra unique shaped paragraph plus the `Paragraph` vec and boxed `ParagraphExtra`.
+    pub(super) fn cache_cost(&self) -> usize { self.cache_cost_parts().0 }
 }
 
 /// Rarely populated per-paragraph metadata (isolated pill byte ranges and non-zero block padding),
