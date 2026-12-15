@@ -32,7 +32,6 @@ Back:
 Notifications and background:
 
 - Android: a paused or stopped activity polls its pages on wakes (`RuntimeCore::hidden_wake`, as desktop does for hidden windows) and keeps their timers, paced at no more than 60 Hz, so background stream events reach the app and can post notifications. `crates/rune/src/platform/android/host/jni.rs`, `page.rs`, `page/entry.rs`, `stack.rs`; Tandem-owned `page/entry/background.rs`, `stack/background.rs`, `stack/background_tests.rs`.
-- Android: `RuneActivity` connects rune-notify's backend (activity for the permission prompt and focus, notification taps from launch and new intents, permission results), and asks for `POST_NOTIFICATIONS` at launch when activity meta-data `dev.rune.notifications.request_permission` is true. `crates/rune/android/src/main/java/dev/rune/RuneActivity.kt`, `crates/rune-notify/src/android/mod.rs`; Tandem-owned `crates/rune/android/src/main/java/dev/rune/RuneNotifications.kt`, `crates/rune-notify/src/android/host_jni.rs`.
 
 Memory:
 

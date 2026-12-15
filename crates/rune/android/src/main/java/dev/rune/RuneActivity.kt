@@ -104,8 +104,6 @@ open class RuneActivity : Activity() {
         RuneView.stageSavedState(savedInstanceState?.getByteArray(KEY_SAVED_STATE))
         runeView = RuneView(this, nativeLibraryName(), hostToken)
         runeView.autoRegisterMemoryCallbacks = false
-        // UPSTREAM-DIVERGENCE: gives rune-notify this activity and the launch intent's tap.
-        RuneNotifications.attach(this, if (savedInstanceState == null) intent else null)
         userPresence = RuneUserPresence(this, runeView, REQUEST_CODE_USER_PRESENCE)
         retained?.pendingCredentialId?.let { userPresence.restorePendingCredentialId(it) }
         displayFeatures = RuneDisplayFeatures(this, runeView)
@@ -267,8 +265,6 @@ open class RuneActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // UPSTREAM-DIVERGENCE: a notification tap while the activity exists (rune-notify).
-        RuneNotifications.handleIntent(intent)
         dispatchViewIntent(intent)
         dispatchShareIntent(intent)
     }
@@ -377,18 +373,6 @@ open class RuneActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    // UPSTREAM-DIVERGENCE: forwards the POST_NOTIFICATIONS prompt's answer to rune-notify.
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<String>,
-        grantResults: IntArray,
-    ) {
-        if (RuneNotifications.onRequestPermissionsResult(requestCode, permissions, grantResults)) {
-            return
-        }
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-    }
-
     /**
      * Called when Rune did not consume a Back press.
      *
@@ -462,8 +446,6 @@ open class RuneActivity : Activity() {
             if (::userPresence.isInitialized) {
                 userPresence.onDestroy()
             }
-            // UPSTREAM-DIVERGENCE: rune-notify forgets this activity.
-            RuneNotifications.detach(this)
             if (::runeView.isInitialized) {
                 runeView.onDocumentPick = null
                 runeView.onUserPresence = null

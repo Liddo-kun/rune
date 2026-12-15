@@ -26,8 +26,6 @@
 
 mod delivered;
 mod host;
-// UPSTREAM-DIVERGENCE: JNI entry points `RuneActivity` calls (`dev.rune.RuneNotifications`).
-mod host_jni;
 mod jni;
 mod media;
 mod notify;
