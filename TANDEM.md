@@ -23,7 +23,7 @@ Touch:
 
 File picker:
 
-- Android path-based Open dialogs (`Tx::open_file`, `Tx::open_files`) run the document picker and answer with copies in `<cacheDir>/rune-picked/` made on a task thread (copies from earlier processes or older than 24 hours are removed), instead of being refused; path-based Save and folder dialogs are still refused. Why: OpenCode asks for paths when a plugin picks a file (`plugin_host/bridge/requests/dispatch.rs`) and for a project's picture, a diagnostics capture and a cookie import (`open_file`); its attach button no longer does (`Tx::pick_files` since opencode#70845). `crates/rune/src/platform/android/picker_copy.rs` (Tandem-owned), `picker_copy_tests.rs` (Tandem-owned), `picker.rs`, `picker_tests.rs`, `page.rs`, `host/mod.rs`, `host/emit.rs`, `android.rs`.
+- Android path-based Open dialogs (`Tx::open_file`, `Tx::open_files`) run the document picker and answer with copies in `<cacheDir>/rune-picked/` made on a task thread (copies from earlier processes or older than 24 hours are removed), instead of being refused; path-based Save and folder dialogs are still refused. Why: OpenCode asks for paths when a plugin picks a file (`plugin_host/bridge/requests/dispatch.rs`) and for a project's picture, a session import, a diagnostics capture and a cookie import (`open_file`); its attach button no longer does (`Tx::pick_files` since opencode#70845). `crates/rune/src/platform/android/picker_copy.rs` (Tandem-owned), `picker_copy_tests.rs` (Tandem-owned), `picker.rs`, `picker_tests.rs`, `page.rs`, `host/mod.rs`, `host/emit.rs`, `android.rs`.
 
 Back:
 
