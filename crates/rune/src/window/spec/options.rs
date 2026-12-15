@@ -169,12 +169,12 @@ impl WindowOptions {
 
     /// The minimum a window that fits its content height opens with: the content sets the
     /// height, so the default minimum height doesn't apply.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     pub(crate) fn fit_min_size(&self, app_min: Option<(f32, f32)>) -> Option<(f32, f32)> {
         if app_min.is_none() && self.min_size.is_none() { Some((DEFAULT_MIN_SIZE.0, 0.0)) } else { app_min }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     pub(crate) fn attributes_with_theme(
         &self, title: &str, size: (f32, f32), app_min: Option<(f32, f32)>,
         visible: bool, theme: Option<winit::window::Theme>,
@@ -182,7 +182,7 @@ impl WindowOptions {
         self.attributes(title, size, app_min, visible).with_theme(theme)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     pub(crate) fn attributes(&self, title: &str, size: (f32, f32), app_min: Option<(f32, f32)>, visible: bool) -> winit::window::WindowAttributes {
         use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
         use winit::window::{Window, WindowButtons, WindowLevel};
@@ -216,8 +216,8 @@ impl WindowOptions {
 /// Whether a Windows window should set `WS_EX_NOREDIRECTIONBITMAP`: only when the window is
 /// transparent and DirectComposition (`DxgiFromVisual`) is active.
 #[cfg(any(target_os = "windows", test))]
-pub(crate) const fn needs_no_redirection_bitmap(transparent: bool, swapchain: wgpu::Dx12SwapchainKind) -> bool {
-    transparent && matches!(swapchain, wgpu::Dx12SwapchainKind::DxgiFromVisual)
+pub(crate) const fn needs_no_redirection_bitmap(transparent: bool, swapchain: rune_gpu::Dx12SwapchainKind) -> bool {
+    transparent && matches!(swapchain, rune_gpu::Dx12SwapchainKind::DxgiFromVisual)
 }
 
 /// Colour space for a macOS window's presentation (`NSWindow.colorSpace` and its

@@ -280,7 +280,7 @@ impl TextSystem {
             floor: usize,
         ) {
             let cap = (m.len().saturating_mul(2)).max(floor);
-            if m.capacity() > cap {
+            if m.capacity() > crate::hash_usable_cap(cap) {
                 m.shrink_to(cap);
             }
         }
@@ -301,6 +301,7 @@ impl TextSystem {
         let clear_probe_and_pool = mode != TrimMode::ActiveSoft;
         #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
         let clear_probe_and_pool = true;
+        self.layouts.clear_ephemeral();
         if clear_probe_and_pool {
             self.layouts.clear_hints();
             self.layouts.clear_recycled();
@@ -408,7 +409,7 @@ impl TextSystem {
         }
         fn shrink_cache<T>(c: &mut Cache<T>, floor: usize) {
             let cap = c.len().saturating_add(c.len() >> 2).max(floor);
-            if c.capacity() > cap {
+            if c.capacity() > crate::hash_usable_cap(cap) {
                 c.shrink_to(cap);
             }
         }
@@ -495,6 +496,10 @@ impl TextSystem {
         self.trim_masks(idle_rest);
         self.paths.trim();
         crate::outline::trim_thread_scratch(idle_rest);
+        if idle_rest {
+            crate::icon::area::shrink_idle_scratch();
+            crate::raster::effects::shrink_idle_scratch();
+        }
         self.windows.trim(idle_rest);
         self.apple.trim();
         self.family_stacks.clear();

@@ -285,6 +285,7 @@ pub(super) struct TableCore {
     cursor_outline: bool,
     scroll_wide: bool,
     scroll_bar: ViewportScrollBar,
+    pub(super) scroll_fade: Option<rune::ScrollFade>,
     selectable_cells: bool,
     virtual_columns: bool,
     frozen_columns: usize,
@@ -317,18 +318,15 @@ impl TableCore {
     fn header(self, state: &TableState, k: &Kit, bind: &dyn TableBind, custom_header: &mut dyn FnMut(&str) -> Option<El>) -> El {
         let style = self.style.unwrap_or_else(|| TableStyle::from_kit(k));
         let layout = Layout::new(self.columns, state);
-        let plan = ColumnPlan::all(
-            &layout.columns,
-            self.virtual_columns || self.frozen_columns > 0 || self.frozen_trailing_columns > 0,
-        );
+        let plan = ColumnPlan::all(&layout.columns);
         header_row(k, state, &layout, &plan, &style, bind, custom_header)
     }
 
     fn build(self, state: &TableState, count: usize, k: &Kit, bind: &dyn TableBind, has_nesting: bool, custom_header: &mut dyn FnMut(&str) -> Option<El>) -> El {
         let TableCore {
             columns, header_els: _, zebra, stick_bottom, cursor_outline, scroll_wide, scroll_bar,
-            selectable_cells, virtual_columns, frozen_columns, frozen_trailing_columns, virtual_overscan,
-            auto_row_height, tree_column, tree_indent, style, name,
+            scroll_fade, selectable_cells, virtual_columns, frozen_columns, frozen_trailing_columns,
+            virtual_overscan, auto_row_height, tree_column, tree_indent, style, name,
         } = self;
         let style = style.unwrap_or_else(|| TableStyle::from_kit(k));
         let bar_style = scroll_bar.resolve(k);
@@ -380,8 +378,8 @@ impl TableCore {
             col().key(state.key.clone()),
             role,
             None,
-            plan.grid_coords.then_some(count),
-            plan.grid_coords.then_some(col_count),
+            Some(count + 1),
+            Some(col_count),
         )
         .focusable(true)
         .w_full()
@@ -423,6 +421,10 @@ impl TableCore {
                     style.row_height,
                 )
                 .child(content);
+            if let Some(fade) = scroll_fade {
+                let wide_fade = if fade == fade.end_only() { fade } else { fade.below_sticky() };
+                viewport = viewport.scroll_fade(wide_fade);
+            }
             if let Some(bar) = bar_style {
                 let v = if bar.top_offset() == 0.0 { bar.track_offset(style.header_height, bar.end_offset()) } else { bar };
                 viewport = crate::ScrollBar::scroll_bars_xy_styled(viewport, v, bar.horizontal());
@@ -436,6 +438,9 @@ impl TableCore {
                     style.row_height,
                 )
                 .child(rows);
+            if let Some(fade) = scroll_fade {
+                viewport = viewport.scroll_fade(fade);
+            }
             if let Some(bar) = bar_style {
                 viewport = crate::ScrollBar::scroll_bar_styled(viewport, bar);
             }

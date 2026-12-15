@@ -101,6 +101,9 @@ pub(in crate::metal) fn new(
     let supports_bgr10_xr = caps.apple3 && objc2::available!(macos = 11.0, ios = 10.0, tvos = 10.0, visionos = 1.0);
     let msl = AtomicU16::new(crate::msl_version::encode_msl_version(caps.msl_version));
     let shared = Arc::new(Shared {
+        key: crate::types::DeviceKey::next(),
+        error_gen: AtomicU64::new(0),
+        error_hub: crate::error_hub::ErrorHub::new(),
         queue,
         event,
         msl,
@@ -128,7 +131,6 @@ pub(in crate::metal) fn new(
         render_pipelines: Arc::default(),
         recording: AtomicUsize::new(0),
         blit_encoders: AtomicU64::new(0),
-        #[cfg(test)]
         shared_texture_zeros: AtomicU64::new(0),
         has_spares: AtomicBool::new(false),
         spare_stores: Mutex::new(Vec::new()),

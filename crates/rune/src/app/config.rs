@@ -386,7 +386,7 @@ impl<S: 'static> crate::App<S> {
     #[inline]
     pub fn in_window_popup_menus(mut self, enabled: bool) -> Self {
         self.runtime.in_window_popup_menus = enabled;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
         inherit_overlays_in_window_popup_menus(&mut self.overlays, enabled);
         self
     }
@@ -470,7 +470,7 @@ impl<S: 'static> crate::App<S> {
     #[inline]
     pub fn wheel_glide(mut self, on: bool) -> Self {
         self.runtime.wheel_glide = on;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
         inherit_overlays_wheel_glide(&mut self.overlays, on);
         self
     }
@@ -500,7 +500,7 @@ impl<S: 'static> crate::App<S> {
     #[inline]
     pub fn trackpad_momentum(mut self, on: bool) -> Self {
         self.runtime.trackpad_momentum = Some(on);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
         inherit_overlays_trackpad_momentum(&mut self.overlays, on);
         self
     }
@@ -522,7 +522,7 @@ impl<S: 'static> crate::App<S> {
     #[inline]
     pub fn wheel_curve(mut self, curve: crate::WheelCurve) -> Self {
         self.runtime.wheel_curve = curve;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
         inherit_overlays_wheel_curve(&mut self.overlays, curve);
         self
     }
@@ -549,7 +549,7 @@ impl<S: 'static> crate::App<S> {
     pub fn wheel_line(mut self, points: f32) -> Self {
         let points = normalize_wheel_line(points);
         self.runtime.wheel_line = points;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
         inherit_overlays_wheel_line(&mut self.overlays, points);
         self
     }
@@ -593,7 +593,7 @@ impl<S: 'static> crate::App<S> {
     /// calling [`Self::vsync`] later clears this override. On desktop, `RUNE_PRESENT_MODE` and
     /// `RUNE_VSYNC` override builder settings (`RUNE_PRESENT_MODE` > `RUNE_VSYNC` > builder).
     #[inline]
-    pub fn present_mode(mut self, mode: wgpu::PresentMode) -> Self {
+    pub fn present_mode(mut self, mode: rune_gpu::PresentMode) -> Self {
         set_present_mode_fields(&mut self.present_mode, &mut self.vsync, mode);
         self
     }
@@ -643,7 +643,7 @@ impl<S: 'static> crate::App<S> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 #[inline(never)]
 fn inherit_overlays_in_window_popup_menus(
     overlays: &mut [Box<dyn crate::overlay::PendingOverlay>],
@@ -654,7 +654,7 @@ fn inherit_overlays_in_window_popup_menus(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 #[inline(never)]
 fn inherit_overlays_wheel_glide(overlays: &mut [Box<dyn crate::overlay::PendingOverlay>], on: bool) {
     for overlay in overlays {
@@ -662,7 +662,7 @@ fn inherit_overlays_wheel_glide(overlays: &mut [Box<dyn crate::overlay::PendingO
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 #[inline(never)]
 fn inherit_overlays_trackpad_momentum(
     overlays: &mut [Box<dyn crate::overlay::PendingOverlay>],
@@ -673,7 +673,7 @@ fn inherit_overlays_trackpad_momentum(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 #[inline(never)]
 fn inherit_overlays_wheel_curve(
     overlays: &mut [Box<dyn crate::overlay::PendingOverlay>],
@@ -684,7 +684,7 @@ fn inherit_overlays_wheel_curve(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 #[inline(never)]
 fn inherit_overlays_wheel_line(
     overlays: &mut [Box<dyn crate::overlay::PendingOverlay>],
@@ -781,14 +781,14 @@ fn apply_runtime_core_config(
 
 #[inline(never)]
 fn set_present_mode_fields(
-    present_mode: &mut Option<wgpu::PresentMode>,
+    present_mode: &mut Option<rune_gpu::PresentMode>,
     vsync: &mut bool,
-    mode: wgpu::PresentMode,
+    mode: rune_gpu::PresentMode,
 ) {
     *present_mode = Some(mode);
     *vsync = !matches!(
         mode,
-        wgpu::PresentMode::AutoNoVsync | wgpu::PresentMode::Immediate
+        rune_gpu::PresentMode::AutoNoVsync | rune_gpu::PresentMode::Immediate
     );
 }
 

@@ -116,6 +116,7 @@ mod pick;
 mod playground;
 mod rect;
 mod rest;
+pub(crate) use rest::hash_usable_cap;
 pub use rest::{
     is_live_commit, register_thread_rest_hook, register_thread_trim_hook,
     runtime_commit_generation, runtime_slot, runtime_slot_with_trim,
@@ -213,7 +214,9 @@ pub(crate) use scroll::x::LINE_POINTS;
 pub(crate) use scroll::trackpad::NATIVE_DEFAULT as NATIVE_TRACKPAD_MOMENTUM;
 #[cfg(test)]
 pub(crate) use scroll::x::wheel_delta;
-pub(crate) use scroll::x::{SHIFT_TURNS_WHEEL, wheel_delta_routed};
+pub(crate) use scroll::x::SHIFT_TURNS_WHEEL;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub(crate) use scroll::x::wheel_delta_routed;
 use scroll::{
     bottom as scroll_bottom, edge as scroll_edge, fling as scroll_fling, mode as scroll_mode,
     nudge as scroll_nudge,

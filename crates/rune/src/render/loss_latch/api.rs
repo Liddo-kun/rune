@@ -54,6 +54,7 @@ impl<S: 'static> crate::App<S> {
                         })
                         .clone();
                     self.shared.core.set_gpu_loss_latch(Some(Arc::clone(&latch)));
+                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
                     for overlay in &mut self.overlays {
                         overlay.set_gpu_loss_latch(Some(Arc::clone(&latch)));
                     }
@@ -61,6 +62,7 @@ impl<S: 'static> crate::App<S> {
                 GpuLossPolicy::Recover => {
                     self.gpu_loss_latch = None;
                     self.shared.core.set_gpu_loss_latch(None);
+                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
                     for overlay in &mut self.overlays {
                         overlay.set_gpu_loss_latch(None);
                     }
@@ -105,8 +107,8 @@ impl<S: 'static> crate::AppHandle<S> {
     /// ```
     pub fn warm_gpu_with(
         &self,
-        features: wgpu::Features,
-        prepare: impl FnOnce(&wgpu::Device) + Send + 'static,
+        features: rune_gpu::Features,
+        prepare: impl FnOnce(&rune_gpu::Device) + Send + 'static,
     ) {
         #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
         {

@@ -26,7 +26,7 @@ impl<T: 'static> OverlaySpec<T> {
     /// Creates an overlay with default placement (`ScreenEdge::Top`, centered, `0.0` margin/inset,
     /// non-interactive) and default runtime/platform options.
     pub fn new(name: &'static str, size: (f32, f32), view: fn(&T, &mut Cx<T>) -> El) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
         crate::runtime::hooks::register_overlay();
         Self {
             name, size, edge: ScreenEdge::Top, margin: 0.0, align: Align::Center, inset: 0.0, interactive: false, view,
@@ -678,11 +678,11 @@ impl<T: 'static> OverlaySpec<T> {
     /// Requests an explicit swap-chain presentation mode (`wgpu::PresentMode`) for this overlay,
     /// like [`App::present_mode`](crate::App::present_mode) (unset by default). Updates
     /// [`Self::vsync`] to stay consistent.
-    pub fn present_mode(mut self, mode: wgpu::PresentMode) -> Self {
+    pub fn present_mode(mut self, mode: rune_gpu::PresentMode) -> Self {
         self.present_mode = Some(mode);
         self.vsync = !matches!(
             mode,
-            wgpu::PresentMode::AutoNoVsync | wgpu::PresentMode::Immediate
+            rune_gpu::PresentMode::AutoNoVsync | rune_gpu::PresentMode::Immediate
         );
         self
     }

@@ -55,7 +55,7 @@ pub(crate) trait Member {
     fn shadow(&self) -> bool;
     /// True when this window renders premultiplied sRGB bytes into `Slot::srgb_blend_view`.
     fn srgb_blend(&self) -> bool { true }
-    fn features(&self) -> wgpu::Features;
+    fn features(&self) -> rune_gpu::Features;
     fn take_initial_gpu(&mut self) -> Option<Arc<Gpu>> { None }
     fn take_frame_sink(&mut self) -> Option<Box<dyn crate::tooling::FrameSink>> { None }
     /// Its first frame: where it opens on `desktop` when it has no position.
@@ -104,6 +104,7 @@ pub(crate) trait Member {
     fn file_dialog_open(&self) -> bool;
     fn resolve_file_dialog(&mut self, path: Option<std::path::PathBuf>) -> Result<(), crate::FileDialogError>;
     fn resolve_file_dialog_files(&mut self, paths: Option<Vec<std::path::PathBuf>>) -> Result<(), crate::FileDialogError>;
+    fn resolve_file_dialog_choice(&mut self, choice: Option<crate::FileDialogChoice>) -> Result<(), crate::FileDialogError>;
     fn user_presence_open(&self) -> bool;
     fn resolve_user_presence(&mut self, result: crate::UserPresenceResult) -> Result<(), crate::UserPresenceError>;
     /// Draws its frame into `slot`, `px` device pixels.
@@ -112,7 +113,7 @@ pub(crate) trait Member {
     fn backdrop_dark(&self) -> Option<bool>;
     fn tree(&self, t: f64) -> Value;
     fn trace(&mut self, trace: &mut Trace, t_ms: f64, cpu_ms: f64);
-    fn summary(&mut self, device: &wgpu::Device) -> Option<String>;
+    fn summary(&mut self, device: &rune_gpu::Device) -> Option<String>;
 }
 
 type DesktopRenderArgs<'a> = crate::frame::compositor::CompositorArgs<'a>;
@@ -133,10 +134,10 @@ pub(super) trait DesktopApp {
     fn has_pending_shared_windows(&self) -> bool;
     fn take_pending_shared_windows(&mut self) -> Vec<crate::AnyWindowSpec>;
     fn has_compositor(&self) -> bool;
-    fn compositor_features(&self) -> wgpu::Features;
+    fn compositor_features(&self) -> rune_gpu::Features;
     fn render_compositor(&mut self, args: DesktopRenderArgs<'_>) -> bool;
     fn drop_compositor(&mut self);
-    fn compositor_summary(&mut self, device: &wgpu::Device) -> Option<String>;
+    fn compositor_summary(&mut self, device: &rune_gpu::Device) -> Option<String>;
     #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
@@ -220,6 +221,7 @@ impl<S: 'static> DesktopApp for TypedDesktopApp<S> {
             self.rt.update_if(f);
             menus.drain();
         });
+        menus.sync_app_menu_title(self.rt.core_mut());
         self.rt.sync_shared_revision();
         reqs
     }
@@ -233,8 +235,8 @@ impl<S: 'static> DesktopApp for TypedDesktopApp<S> {
         self.rt.take_pending_shared_windows(Arc::new(|| {}), self.shared_defaults.as_ref(), from_handle)
     }
     fn has_compositor(&self) -> bool { self.comp.is_some() }
-    fn compositor_features(&self) -> wgpu::Features {
-        self.comp.as_ref().map_or(wgpu::Features::empty(), |c| c.features())
+    fn compositor_features(&self) -> rune_gpu::Features {
+        self.comp.as_ref().map_or(rune_gpu::Features::empty(), |c| c.features())
     }
     fn render_compositor(&mut self, args: DesktopRenderArgs<'_>) -> bool {
         let Some(comp) = self.comp.as_deref_mut() else { return false };
@@ -245,7 +247,7 @@ impl<S: 'static> DesktopApp for TypedDesktopApp<S> {
             c.release_gpu();
         }
     }
-    fn compositor_summary(&mut self, device: &wgpu::Device) -> Option<String> {
+    fn compositor_summary(&mut self, device: &rune_gpu::Device) -> Option<String> {
         self.comp.as_mut().and_then(|c| c.summary(device))
     }
     #[cfg(test)]
@@ -263,7 +265,7 @@ fn inherited_window_args(args: &Args, selected: bool) -> Args {
 pub(super) struct WindowInit {
     pub(super) key: String,
     pub(super) shared_core: Arc<SharedCore>,
-    #[cfg(not(target_arch = "wasm32"))] pub(super) overlay_defaults: Option<crate::overlay::OverlayDefaults>,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))] pub(super) overlay_defaults: Option<crate::overlay::OverlayDefaults>,
     pub(super) shortcuts_core: Arc<crate::shortcuts::HubCore>,
     pub(super) shortcuts: crate::shortcuts::Guard,
     pub(super) menus: crate::native_menu::MenuGuard,
@@ -297,7 +299,7 @@ pub(crate) struct Window {
     key: String,
     app: Box<dyn DesktopApp>,
     shared_core: Arc<SharedCore>,
-    #[cfg(not(target_arch = "wasm32"))] overlay_defaults: Option<crate::overlay::OverlayDefaults>,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))] overlay_defaults: Option<crate::overlay::OverlayDefaults>,
     shortcuts_core: Arc<crate::shortcuts::HubCore>,
     shortcuts: crate::shortcuts::Guard,
     menus: crate::native_menu::MenuGuard,
@@ -363,7 +365,7 @@ impl Window {
         let (chrome, titlebar) = (app.chrome, app.titlebar);
         let (playground, attach_playground) = (app.playground.take(), app.attach_playground);
         let shared_defaults = SharedWindowDefaults::from_app(&app);
-        #[cfg(not(target_arch = "wasm32"))] let overlay_defaults = Some(crate::overlay::headless::overlay_defaults_from_app(&app));
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))] let overlay_defaults = Some(crate::overlay::headless::overlay_defaults_from_app(&app));
         let shared_state = app.shared_state.take();
         crate::credentials::note_headless_runtime();
         let (spec, state, shared, mut runtime) = app
@@ -372,12 +374,13 @@ impl Window {
         runtime.respect_user_font_smoothing = false;
         if let Some(mode) = own.font_smoothing.or(args.font_smoothing) { runtime.font_smoothing = mode; }
         let shortcuts = crate::shortcuts::Guard::attach(&shared, Arc::new(|| {}), true, false);
-        let menus = crate::native_menu::MenuGuard::attach(&shared, true);
+        let mut menus = crate::native_menu::MenuGuard::attach(&shared, true);
         let mut size = own.size.unwrap_or(spec.size);
         let min_size = spec.min_size;
         let dark = own.theme.as_deref() != Some("light");
         let mut rt = crate::tooling::runtime_for_configured(&spec, state, size, Env::new(dark, scale), Arc::new(|| {}), Some(runtime));
         rt.core_mut().set_window_key(Some(&key));
+        menus.sync_app_menu_title(rt.core_mut());
         own.apply_accessibility_preferences_with(args, rt.core_mut());
         if let Some(attach) = attach_playground {
             attach(&mut rt, playground, &spec, own.playground.clone(), own.variant.clone(), false)
@@ -396,7 +399,7 @@ impl Window {
         Ok(Self::from_app(typed, WindowInit {
             key,
             shared_core,
-            #[cfg(not(target_arch = "wasm32"))] overlay_defaults,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))] overlay_defaults,
             shortcuts_core,
             shortcuts,
             menus,
@@ -427,7 +430,7 @@ impl Window {
 
     pub(super) fn from_app(mut app: Box<dyn DesktopApp>, init: WindowInit) -> Self {
         let WindowInit {
-            key, shared_core, #[cfg(not(target_arch = "wasm32"))] overlay_defaults, shortcuts_core, shortcuts, menus, handle, options, native,
+            key, shared_core, #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))] overlay_defaults, shortcuts_core, shortcuts, menus, handle, options, native,
             chrome, titlebar, fit_height, centered, color_scheme, resize_anchor, aspect_ratio, keep_awake, min_size, initial_gpu, frame_sink, on_ready, on_frame_encoded, on_frame_observation, fps, scroll_bars,
             key_warnings, open, keep_running, main, size,
         } = init;
@@ -456,7 +459,7 @@ impl Window {
             key,
             app,
             shared_core,
-            #[cfg(not(target_arch = "wasm32"))] overlay_defaults,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))] overlay_defaults,
             shortcuts_core,
             shortcuts,
             menus,

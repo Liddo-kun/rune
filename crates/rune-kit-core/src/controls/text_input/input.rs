@@ -2,7 +2,7 @@ use rune::{Color, El, Icon, RichStyle, Span, TextEdit, TextStyle, Tx, el, icon, 
 
 use crate::{Acts, Kit, State, headless};
 
-use super::{ActionButton, EditActs, action_button, editor_input_owned, field_shell, trailing_slot};
+use super::{ActionButton, EditActs, action_button, editor_input_spec, field_shell, trailing_slot};
 
 enum Leading {
     Icon(&'static Icon),
@@ -16,7 +16,7 @@ enum Leading {
 /// are accessibility-only and are not drawn; still pass `.label(..)` on the inner `TextInput` to
 /// name the editor itself for assistive technology.
 pub struct TextInput {
-    edit: TextEdit,
+    pub(super) spec: Box<rune::el::InputSpec>,
     secure: bool,
     label: Option<String>,
     description: Option<String>,
@@ -34,17 +34,19 @@ pub struct TextInput {
     clear_label: Option<String>,
     invalid: bool,
     read_only: bool,
+    required: Option<bool>,
     auto_complete: Option<rune::AutoComplete>,
     active: Option<String>,
     state: State,
     edits: EditActs,
     copy_acts: Acts,
+    key_preview: Option<Box<dyn FnOnce(El) -> El>>,
 }
 
 impl TextInput {
     pub fn new(edit: &TextEdit) -> TextInput {
         TextInput {
-            edit: edit.view_snapshot(),
+            spec: rune::el::InputSpec::acquire_snapshot(edit),
             secure: false,
             label: None,
             description: None,
@@ -62,17 +64,54 @@ impl TextInput {
             clear_label: None,
             invalid: false,
             read_only: false,
+            required: None,
             auto_complete: None,
             active: None,
             state: State::Rest,
             edits: EditActs::default(),
             copy_acts: Acts::default(),
+            key_preview: None,
         }
     }
 
     /// The trailing copy or clear button's press.
     pub fn on_action<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
         self.copy_acts.press_tx(f);
+        self
+    }
+
+    /// Intercept key-down events on the outer field container before [`Self::on_key`], focus
+    /// navigation, and editor text handling ([`El::on_key_preview`](rune::El::on_key_preview)).
+    /// Runs outermost-first while the inner editor (or a [`Self::trailing`] accessory) holds
+    /// focus. Return `true` to consume the key before the editor sees it (for example, to commit
+    /// or cancel an inline grid cell edit on `Tab` / `Enter` / `Escape`). Never runs on key-up,
+    /// stops at an active modal or inert boundary, and does not make the outer container
+    /// focusable. Skipped when disabled.
+    ///
+    /// ```
+    /// # use rune::{Key, KeyEvent, TextEdit, Tx};
+    /// # use rune_kit_core::{Kit, TextInput};
+    /// # struct App { draft: TextEdit, cancelled: bool }
+    /// # let s = App { draft: TextEdit::default(), cancelled: false };
+    /// # let k = Kit::neutral(true);
+    /// # let _ =
+    /// TextInput::new(&s.draft)
+    ///     .on_edit(|s: &mut App| &mut s.draft)
+    ///     .on_key_preview(|s: &mut App, ev: &KeyEvent, _| {
+    ///         if ev.key == Key::Escape {
+    ///             s.cancelled = true;
+    ///             return true;
+    ///         }
+    ///         false
+    ///     })
+    ///     .build(&k)
+    /// # ;
+    /// ```
+    pub fn on_key_preview<S: 'static>(
+        mut self,
+        f: impl Fn(&mut S, &rune::KeyEvent, &mut Tx) -> bool + 'static,
+    ) -> Self {
+        self.key_preview = Some(Box::new(move |e: El| e.on_key_preview(f)));
         self
     }
 
@@ -145,24 +184,6 @@ impl TextInput {
         /// # ;
         /// ```
         [some_into] clear_button_label(label: impl Into<String>) => clear_label;
-        /// How typing in this field suggests or completes values
-        /// ([`El::auto_complete`](rune::El::auto_complete), ARIA `aria-autocomplete`). Leave unset
-        /// for ARIA's implicit `none` default.
-        ///
-        /// ```
-        /// # use rune::{AutoComplete, TextEdit};
-        /// # use rune_kit_core::{Kit, TextInput};
-        /// # let edit = TextEdit::default();
-        /// # let k = Kit::neutral(true);
-        /// let _ = TextInput::new(&edit)
-        ///     .placeholder("Filter…")
-        ///     .auto_complete(AutoComplete::List)
-        ///     .build(&k);
-        /// ```
-        [some] auto_complete(mode: rune::AutoComplete) => auto_complete;
-        /// The suggestion this field's arrow keys highlight, by its key (`aria-activedescendant`):
-        /// focus stays in the field and a screen reader reads the highlighted row.
-        [val] active_descendant(key: Option<impl Into<String>>) => active = key.map(Into::into);
         [crate_edit] on_edit_lens(lens: rune::EditLens) => edit_lens;
         [crate_edit] on_change_handler(handler: rune::TxHandler) => change_handler;
         [crate_edit] on_submit_handler(handler: rune::TxHandler) => submit_handler;
@@ -187,8 +208,8 @@ impl TextInput {
         let m = k.field_metrics();
         let base: f32 = if self.large { m.large_height } else { m.height };
         let height = self.height.map_or_else(|| base.max(style.line_px() + 12.0), |h| h.max(style.line_px()));
-        let (edit_secure, edit_focused) = (self.edit.is_secure(), self.edit.focused);
-        let raw = editor_input_owned(k, self.edit, style, ink, self.placeholder.clone(), hint).grow(1.0).shrink().min_w(0.0);
+        let (edit_secure, edit_focused) = (self.spec.edit.is_secure(), self.spec.edit.focused);
+        let raw = editor_input_spec(k, self.spec, style, ink, self.placeholder.clone(), hint).grow(1.0).shrink().min_w(0.0);
         let field = headless::TextField::wrap(raw)
             .single_line()
             .label_opt(self.label)
@@ -197,6 +218,7 @@ impl TextInput {
             .disabled(disabled)
             .invalid(self.invalid)
             .read_only(self.read_only)
+            .required_opt(self.required)
             .secure(self.secure)
             .auto_complete_opt(self.auto_complete)
             .active_descendant(self.active)
@@ -258,6 +280,10 @@ impl TextInput {
             }
             e = e.child(b);
         }
-        field_shell(k, e, self.plain, self.state, self.invalid, edit_focused)
+        let mut e = field_shell(k, e, self.plain, self.state, self.invalid, edit_focused);
+        if !disabled && let Some(preview) = self.key_preview {
+            e = preview(e);
+        }
+        e
     }
 }

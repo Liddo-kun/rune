@@ -243,6 +243,10 @@ pub struct MagnifyEvent {
     /// notch, independent of OS scroll-lines settings, matching Chromium); for pixel-precise
     /// deltas, `delta` is `dy / 200`.
     pub wheel: bool,
+    /// Raw vertical wheel line-delta notches (positive zooms in) when [`Self::wheel`] came from a
+    /// notched mouse wheel (`delta = 1.2^ticks - 1`); `None` for pixel-precise Ctrl + scroll and
+    /// native trackpad/touchscreen pinches.
+    pub ticks: Option<f32>,
 }
 
 impl MagnifyEvent {
@@ -262,6 +266,16 @@ impl MagnifyEvent {
         /// assert!(!MagnifyEvent::new(0.2).wheel);
         /// ```
         wheel: bool;
+        /// Sets raw vertical line-delta notches (`MagnifyEvent::ticks`).
+        ///
+        /// ```
+        /// use rune::MagnifyEvent;
+        ///
+        /// let ev = MagnifyEvent::new(0.2).wheel(true).ticks(Some(1.0));
+        /// assert_eq!(ev.ticks, Some(1.0));
+        /// assert_eq!(MagnifyEvent::new(0.2).ticks, None);
+        /// ```
+        ticks: Option<f32>;
     }
 }
 
@@ -483,6 +497,13 @@ impl El {
         /// emitted before [`El::on_magnify`] and [`El::on_rotate`] on the same move so pan and zoom
         /// keep both fingers pinned to their world points.
         ///
+        /// Consumed continuous [`GesturePhase::Moved`] updates
+        /// (`(WheelEvent::precise || WheelEvent::touch) && !WheelEvent::notch`) snap layout commits
+        /// by default (matching [`El::on_drag`] `Move`); call [`Tx::animated`] to animate on a
+        /// spring. Discrete notched steps (`WheelEvent::notch`) and `Began` / `Ended` phases
+        /// animate by default unless the handler calls [`Tx::instant`], and declining (`false`)
+        /// never alters commit motion.
+        ///
         /// ```no_run
         /// # use rune::{El, MagnifyEvent, RotateEvent, WheelEvent, el};
         /// # struct Chart;
@@ -530,8 +551,14 @@ impl El {
         /// non-wheel pinches (`Began` / `Moved` / `Ended` from macOS trackpads and touchscreens, with
         /// `MagnifyEvent::wheel == false`) lock the accepting `Began` handler until `Ended` even if
         /// the pointer or midpoint drifts outside its bounds. Ctrl + wheel also reaches `on_magnify`
-        /// (with `MagnifyEvent::wheel == true`), using `1.2^ticks - 1` for line-delta notches and
-        /// `dy / 200` for pixel-precise deltas.
+        /// (with `MagnifyEvent::wheel == true`), setting [`MagnifyEvent::ticks`] to `Some(t)` with
+        /// `1.2^t - 1` for line-delta notches and `None` with `dy / 200` for pixel-precise deltas.
+        ///
+        /// Consumed continuous pinch [`GesturePhase::Moved`] updates (`!MagnifyEvent::wheel`) snap
+        /// layout commits by default (matching [`El::on_drag`] `Move`); call [`Tx::animated`] to
+        /// animate on a spring. Ctrl + wheel zooms (`MagnifyEvent::wheel`) and `Began` / `Ended`
+        /// phases animate by default unless the handler calls [`Tx::instant`], and declining
+        /// (`false`) never alters commit motion.
         ///
         /// ```
         /// # use rune::{Cx, El, Env, MagnifyEvent, Runtime, TouchPhase, el};
@@ -580,6 +607,11 @@ impl El {
         /// `Ended`) lock the accepting `Began` handler until `Ended` even if the pointer or midpoint
         /// leaves its bounds; touchscreen rotation activates after an 8° angular slop with at least
         /// 16 pt between the fingers (slop subtracted on activation).
+        ///
+        /// Consumed [`GesturePhase::Moved`] updates snap layout commits by default (matching
+        /// [`El::on_drag`] `Move`); call [`Tx::animated`] to animate on a spring. `Began` /
+        /// `Ended` phases animate by default unless the handler calls [`Tx::instant`], and
+        /// declining (`false`) never alters commit motion.
         ///
         /// ```
         /// # use rune::{Cx, El, Env, GesturePhase, RotateEvent, Runtime, TouchPhase, el};

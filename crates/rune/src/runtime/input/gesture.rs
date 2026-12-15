@@ -48,6 +48,27 @@ enum QueuedPhased {
     Declined,
 }
 
+/// Snapshots `(tx.commit, tx.asked_motion)` before invoking a gesture handler so a declined
+/// (`false`) handler calling `tx.instant()`, `tx.settle()`, or `tx.animated()` never leaks commit
+/// motion into outer handlers or sibling commits.
+fn begin_gesture_motion(tx: &mut Tx) -> (Commit, bool) {
+    (tx.commit, std::mem::take(&mut tx.asked_motion))
+}
+
+/// Continuous direct-manipulation `Moved` gesture updates snap layout commits by default
+/// (matching `on_drag` `Move`) while honouring explicit `Tx::animated()`. When a handler declines
+/// (`took == false`), restores the prior `(tx.commit, tx.asked_motion)` snapshot verbatim.
+fn finish_gesture_motion(tx: &mut Tx, took: bool, continuous_move: bool, prev: (Commit, bool)) {
+    if !took {
+        (tx.commit, tx.asked_motion) = prev;
+        return;
+    }
+    if continuous_move && !tx.asked_motion {
+        tx.commit = tx.commit.snap(true);
+    }
+    tx.asked_motion |= prev.1;
+}
+
 /// Points of pixel-precise Ctrl + wheel per unit of magnification, where a pinch arrives that way.
 const PINCH_WHEEL: f32 = 200.0;
 /// Zoom factor per vertical line-delta wheel notch with Ctrl held, matching Chromium's
@@ -351,14 +372,17 @@ impl RuntimeCore {
     /// Positive `ticks` or `dy` moves content down, so the wheel turned away from the user (or the
     /// fingers spread) zooms in, as in a browser.
     pub(crate) fn pinch_wheel(&mut self, x: f32, y: f32, dy: f32, ticks: Option<f32>) -> bool {
-        let delta = match ticks {
-            Some(t) if t != 0.0 => PINCH_WHEEL_STEP.powf(t) - 1.0,
+        if !dy.is_finite() { return false; }
+        let (delta, ticks) = match ticks {
+            Some(t) if t.is_finite() && t != 0.0 => (PINCH_WHEEL_STEP.powf(t) - 1.0, Some(t)),
             Some(_) => return false,
-            None if dy != 0.0 => dy / PINCH_WHEEL,
+            None if dy != 0.0 => (dy / PINCH_WHEEL, None),
             None => return false,
         };
-        if self.gesture_chain(x, y, |g| g.magnify.is_some()).is_empty() { return false; }
-        self.magnify_event(MagnifyEvent::new(delta).at(x, y).wheel(true));
+        if !delta.is_finite() || self.gesture_chain(x, y, |g| g.magnify.is_some()).is_empty() {
+            return false;
+        }
+        self.magnify_event(MagnifyEvent::new(delta).at(x, y).wheel(true).ticks(ticks));
         true
     }
 
@@ -370,7 +394,9 @@ impl RuntimeCore {
     fn call_magnify(&mut self, app: &mut dyn AppDriver, path: &str, ev: MagnifyEvent, tx: &mut Tx) -> Option<bool> {
         let (i, f) = self.gesture_handler(path, |g| g.magnify.clone())?;
         let [x, y] = self.to_local(i, ev.x, ev.y);
+        let prev = begin_gesture_motion(tx);
         let took = Tx::took(f(app.states(), MagnifyEvent { x, y, ..ev }, tx), tx);
+        finish_gesture_motion(tx, took, ev.phase == GesturePhase::Moved && !ev.wheel, prev);
         if took && self.is_node_local_only(i) { tx.local_only = true; }
         Some(took)
     }
@@ -378,7 +404,9 @@ impl RuntimeCore {
     fn call_rotate(&mut self, app: &mut dyn AppDriver, path: &str, ev: RotateEvent, tx: &mut Tx) -> Option<bool> {
         let (i, f) = self.gesture_handler(path, |g| g.rotate.clone())?;
         let [x, y] = self.to_local(i, ev.x, ev.y);
+        let prev = begin_gesture_motion(tx);
         let took = Tx::took(f(app.states(), RotateEvent { x, y, ..ev }, tx), tx);
+        finish_gesture_motion(tx, took, ev.phase == GesturePhase::Moved, prev);
         if took && self.is_node_local_only(i) { tx.local_only = true; }
         Some(took)
     }

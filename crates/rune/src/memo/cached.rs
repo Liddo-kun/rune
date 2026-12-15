@@ -153,6 +153,22 @@ pub(super) enum PrepStep {
     Plain,
 }
 
+/// Returns a stable hash identifying the active memo/region/cached/retained/virtual-row scope
+/// during a view build, or `None` at root scope / outside a view build.
+#[doc(hidden)]
+pub fn current_memo_site_id() -> Option<u64> {
+    SCOPES.with_borrow(|scopes| {
+        let s = scopes.last()?;
+        let scope = current_scope_hash(&s.path, s.retained_region);
+        match (scope, s.virtual_row) {
+            (0, 0) => None,
+            (h, 0) => Some(h),
+            (0, vr) => Some(vr),
+            (h, vr) => Some(hash_of(&(h, vr))),
+        }
+    })
+}
+
 #[inline]
 fn current_scope_hash(path: &[ScopeFrame], retained_region: u64) -> u64 {
     if let Some(frame) = path.last() {
@@ -599,6 +615,7 @@ fn report_miss(key: &str, same_version: bool, same_provided: bool, reads: &Reads
             Read::VisibleViewport(_) => "visible_viewport".into(),
             Read::UnoccludedViewportSize(_) => "unoccluded_viewport_size".into(),
             Read::KeyboardResizesViewport(_) => "keyboard_resizes_viewport".into(),
+            Read::WindowFocused(_) => "window_focused".into(),
             Read::PopupOpen(..) => "popup_menu_fallback_open".into(),
             Read::EdrHeadroom(..) => "edr_headroom".into(),
             Read::ShaderStatus(_, hash, _) => format!("shader_status {hash:#x}"),

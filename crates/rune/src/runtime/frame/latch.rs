@@ -77,6 +77,9 @@ impl RuntimeCore {
         };
         let cold_stale = one.cold().is_some_and(|cold| {
             one.frame_work()
+                || cold.focus_to.is_some()
+                || cold.menu_return_focus.is_some()
+                || cold.keyboard_cues.is_some()
                 || cold.window_frame.is_some()
                 || cold.window_opacity.is_some()
                 || cold.srgb_blend.is_some_and(|b| b != self.paint.srgb_blend())
@@ -283,7 +286,7 @@ impl RuntimeCore {
         let look_ups = tx.take_cold(|cold| &mut cold.look_ups);
         if !look_ups.is_empty() { self.queue_look_ups(look_ups); }
         let url_schemes = tx.take_cold(|cold| &mut cold.url_schemes);
-        if !url_schemes.is_empty() { self.host.claim_url_schemes(url_schemes); }
+        if !url_schemes.is_empty() { self.host.handle_url_scheme_requests(url_schemes); }
         if tx.take_cold(|cold| &mut cold.register_remote_notifications) {
             #[cfg(target_os = "ios")]
             if self.host.open_urls_natively {
@@ -299,6 +302,7 @@ impl RuntimeCore {
             if self.copy_request.as_ref().is_some_and(crate::ClipboardWrite::is_secret) { self.copy_request = None; }
             self.edit.clear_secret_request = true;
             self.edit.pill_copy = None;
+            self.edit.clear_single_caret_cache();
         }
         for superseded in tx.take_cold(|cold| &mut cold.superseded_copy_images).into_iter().filter_map(|cb| cb.take()) {
             self.edit.next_clipboard_read += 1;
