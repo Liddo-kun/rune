@@ -119,17 +119,11 @@ fn flow_box_text_bytes(
             crate::text::custom_fragment_byte_range(c, line_idx, a, b, bb.x0 as f32, bb.x1 as f32)
         }
         crate::text::TextFlow::Paragraphs(pl) => {
-            let n = pl.paragraphs.len();
-            let (mut lo, mut hi) = (0usize, n);
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                if pl.paragraph_line_offset(mid) <= line_idx { lo = mid + 1; } else { hi = mid; }
-            }
-            let Some(pi) = lo.checked_sub(1) else { return a..b };
-            let local_li = line_idx.saturating_sub(pl.paragraph_line_offset(pi));
-            let p = &pl.paragraphs[pi];
-            let piece = flow.piece_at(p.start_byte());
-            let next_start = pl.paragraphs.get(pi + 1).map(|q| q.start_byte());
+            let Some(pi) = pl.partition_point_line_offset_le(line_idx).checked_sub(1) else { return a..b };
+            let Some(p) = pl.paragraph(pi) else { return a..b };
+            let local_li = line_idx.saturating_sub(p.line_offset as usize);
+            let piece = pl.piece_of(pi);
+            let next_start = pl.paragraph_start_byte(pi + 1);
             let includes_nl = next_start.is_some() && a <= p.end_byte() && p.end_byte() < b;
             let nl_end = next_start.map_or(p.end_byte(), |ns| ns.min(b));
             if piece.is_blank() {
@@ -483,11 +477,11 @@ impl RuntimeCore {
                 }
                 let masked_caret = || SnapshotCaret {
                     rect: Self::caret_rect_for_flow(
-                        flow, spec, mask_len, parley::Affinity::Downstream, inp.caret_style, origin, r[0], tk, s, gliding,
+                        flow, spec, mask_len, crate::text::Affinity::Downstream, inp.caret_style, origin, r[0], tk, s, gliding,
                     ),
                     line_index: Some(0),
                     byte_offset: Some(mask_len),
-                    anchor_x: Some((origin[0] + flow.caret(mask_len, parley::Affinity::Downstream, 0.0).x0 as f32 * tk) * inv_s),
+                    anchor_x: Some((origin[0] + flow.caret(mask_len, crate::text::Affinity::Downstream, 0.0).x0 as f32 * tk) * inv_s),
                 };
                 if e.focused && (a == b || e.is_composing()) && input_caret.is_some() {
                     carets.primary = Some(masked_caret());
@@ -536,7 +530,7 @@ impl RuntimeCore {
             }
             if e.focused && (a == b || e.is_composing()) && let Some(rect) = input_caret {
                 let drawn_byte = crate::runtime::caret_index(e, content).min(content.len());
-                let primary_aff = crate::text::affinity_to_parley(e.affinity);
+                let primary_aff = e.affinity;
                 let primary = if let Some(g) = inp.geometry.as_deref() {
                     geometry_snapshot_caret(g, content, drawn_byte, primary_aff, Some(rect), inp.caret_style, r, tk, s, inv_s)
                 } else {
@@ -559,7 +553,7 @@ impl RuntimeCore {
                         }
                     } else if e.focused && input_caret.is_some() {
                         let drawn_byte = e.display_index(sf).min(content.len());
-                        let aff = crate::text::affinity_to_parley(aff);
+                        let aff = aff;
                         let secondary = if let Some(g) = inp.geometry.as_deref() {
                             geometry_snapshot_caret(g, content, drawn_byte, aff, None, inp.caret_style, r, tk, s, inv_s)
                         } else {

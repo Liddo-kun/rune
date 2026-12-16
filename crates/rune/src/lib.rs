@@ -1,5 +1,5 @@
 //! Rune: GPU-rendered Rust UI framework with keyed element trees, Taffy layout, analytic springs,
-//! Parley/Windfoil text, native Metal and wgpu backends, overlays, AccessKit accessibility, media,
+//! Parley/Windfoil text, native Metal and wgpu backends, overlays, owned `rune-a11y` accessibility, media,
 //! and headless tooling.
 
 #[cfg(all(
@@ -119,9 +119,11 @@ pub(crate) use runtime::{
 pub(crate) use tooling::virtual_desktop as desktop;
 pub(crate) use window::titlebar;
 
-/// AccessKit's types, for [`El::on_a11y_action`], [`Runtime::accessibility_tree`] and [`Runtime::accessibility_action`].
+/// Accessibility audit, link, and semantic tree types, for [`El::on_a11y_action`], [`Runtime::accessibility_tree`], [`Runtime::accessibility_action`], and [`Runtime::a11y_audit`].
+pub use a11y::A11yAuditOptions;
+pub use a11y::A11yAuditRule;
+pub use a11y::A11yIssue;
 pub use a11y::AccessibilityLink;
-pub use rune_a11y as accesskit;
 pub use app::{
     App, AppHandle, CloseResponse, FocusExit, GpuFallback, GpuFallbackStage, IslandHandle,
     IslandMemory, IslandMemorySharing, MAX_SAVED_STATE_BYTES, QuitResponse,
@@ -163,7 +165,8 @@ pub use el::layout_watch::{IntersectionEntry, IntersectionSpec, ScrollPos, Scrol
 pub use el::motion::{MAX_MOTION_BLUR_RADIUS, MotionBlur, MotionIntent};
 pub use el::{
     A11yActionHandler, AcceptsDragHandler, AcceptsPayloadHandler, ActionHandler, Align,
-    AlignContent, Anchor, AnyPressHandler, AutoComplete, Autofill, BackdropBlur, BoolHandler,
+    AlignContent, Anchor, AnyPressHandler, AutoComplete, Autofill, BackGestureHandler,
+    BackdropBlur, BoolHandler,
     ButtonHandler, CaretStyle, Current, Cursor, CursorImage, Cycle, Direction, DotCycle,
     DotCycleDot, Drag, DragAutoScroll, DragEndHandler, DragHandler, DragPayloadHandler,
     DragPreviewHandler, DropDescription, DropDescriptionKind, DropFeedback, DropFileHandlesHandler,
@@ -171,7 +174,7 @@ pub use el::{
     EscapeBand, FieldMenuBuildHandler, FieldMenuPickHandler, FileDragId, FocusGroupAxis,
     FocusGroupMove, GestureArenaHandler, GridAutoFlow, GridRow, GridSection, GridSectionItem,
     GridTrack, GrowthSpec, HasPopup, HelpKey, HoverOffsetHandler,
-    ImePurpose, InlineIcon, InlineImage, InlineTextStr, InputCopyHandler, InputMode,
+    ImePurpose, InlineIcon, InlineImage, InlineTextStr, InputCause, InputCopyHandler, InputMode,
     InputPasteHandler, InputPress, InputPressHandler, IntoPressHandler, IntoTextStr, JustifyItems,
     JustifySelf, KeyHandler, KeyboardDismissMode, LargeContentSpec, LayoutHandler, LineFill,
     LinkFocusHandler, LinkHandler, LinkHoverHandler, LinkSecondaryHandler, LiveRegion,
@@ -179,10 +182,11 @@ pub use el::{
     OptionAsAlt, Orientation, Outline, OverlayTarget, OverscrollBehavior, PasteContentHandler,
     PasteHandler, PayloadDragEndHandler, PayloadDragStartHandler, PayloadDropHandler,
     PayloadHoverHandler, Phase, PhysicalInputHandler, PillPressHandler, PillStyle, PointerEvent,
-    PointerHandler, PointerKind, PointerMetrics, PointerPress, PressActivation, RadialRadius,
+    PointerHandler, PointerKind, PointerLockHandler, PointerMetrics, PointerPress, PressActivation,
+    RadialRadius,
     RevealUnit, RotateHandler, ScaleMode, ScreenScale, ScrollAnchor, ScrollBoolHandler, ScrollFade,
     ScrollFling, ScrollGlide, ScrollSnapAlign, ScrollSnapAxis, ScrollSnapHandler, ScrollSnapStop,
-    ScrollSnapType, ScrollSpec, SelectionChangeHandler, SelectionMenuBuildHandler,
+    ScrollSnapType, ScrollSpec, SecretEditLens, SelectionChangeHandler, SelectionMenuBuildHandler,
     SelectionMenuPickHandler, SelectionStyle, ShaderPending, ShaderSpec,
     ShaderStatus, ShaderUniforms, Shadow, SharedSpans, Shell, Side, SmartMagnifyHandler,
     SpellcheckLanguagesHandler, StepHandler, SwipeEdge, SystemContextMenuActionHandler,
@@ -331,7 +335,8 @@ pub use message_dialog::{
     MessageButton, MessageButtonRole, MessageDialog, MessageKind, MessageResult,
 };
 pub use native_menu::{
-    AboutPanel, MenuError, MenuItem, MenuItemAction, MenuLocation, StandardEditAction,
+    AboutPanel, ErasedMenu, ErasedMenuItem, ErasedMenuItemAction, MenuActionHandler, MenuError,
+    MenuItem, MenuItemAction, MenuLocation, StandardEditAction,
 };
 pub use native_view::{
     NativeView,
@@ -339,7 +344,7 @@ pub use native_view::{
     NativeViewId,
     NativeViewPlacement,
 };
-pub use open_path::{OpenPathError, PathAction, PathRequest, open_path, reveal_path};
+pub use open_path::{OpenPathError, OpenWithRequest, PathAction, PathRequest, open_path, open_paths_with, reveal_path};
 pub use open_url::instance::{LaunchArgs, release_instance, single_instance, url_schemes};
 pub use open_url::scheme::{
     ClaimUrlScheme, RegisterUrlScheme, RestoreUrlScheme, UrlSchemeError, UrlSchemeHandler,
@@ -369,9 +374,7 @@ pub use platform::desktop_settings::{DesktopSetting, DesktopSettingWatch, deskto
 pub use platform::embed;
 pub use platform::foreground::{ForegroundRequest, allow_foreground, bring_window_to_front};
 pub use platform::hour_cycle::system_hour_cycle;
-pub use platform::idle_inhibit::{
-    KeepAwakeError, KeepAwakeGuard, KeepAwakeScope, keep_awake_supported,
-};
+pub use platform::idle_inhibit::{KeepAwakeError, KeepAwakeGuard, KeepAwakeScope, keep_awake_supported};
 /// Pure, clock-injected display-link pacing and post-foreground watchdog state machines
 /// (compiled on every target so embedded hosts can drive and unit-test pacing off-device).
 pub use rune_present::pacing::ios as pacing;
@@ -387,6 +390,7 @@ pub use platform::scroll_bars::current_runtime_id;
 pub use platform::scroll_bars::{
     ScrollBars, system_scroll_bars, system_scroller_jumps, system_scroller_overlay,
 };
+pub use platform::shortcuts_inhibit::ShortcutsInhibitStatus;
 #[cfg(target_arch = "wasm32")]
 pub use platform::web;
 /// Windows: raises this process's threads whose name passes the filter to a priority floor, walking
@@ -440,10 +444,12 @@ pub use render::gpu_events::{GpuEvent, gpu_ready_instant, on_gpu};
 pub use render::{
     ELEMENT_SHADER_PRELUDE_WGSL, Gpu, GpuLossPolicy, GpuResourceBytes, GpuResourceClass,
     GpuResourceKind, GpuResourceUsage, MAX_BACKDROP_BLURS, PrewarmEffects, RenderTier,
-    RendererKind, prewarm_gpu, prewarm_gpu_on, prewarm_gpu_with, set_gpu_experimental_features,
-    set_gpu_limits, set_gpu_memory_policy, set_gpu_power_preference, set_pipeline_cache,
-    shutdown_gpu, warm_gpu, warm_gpu_cache, warm_gpu_with,
+    RendererKind, clear_gpu_adapter_selector, gpu_adapters, prewarm_gpu, prewarm_gpu_on,
+    prewarm_gpu_with, set_gpu_adapter_selector, set_gpu_experimental_features, set_gpu_limits,
+    set_gpu_memory_policy, set_gpu_power_preference, set_pipeline_cache, shutdown_gpu, warm_gpu,
+    warm_gpu_cache, warm_gpu_with,
 };
+pub use rune_a11y;
 pub use rune_core::{
     Affine2, BackGestureEvent, BackSwipeEdge, BlendMode, ColorMatrix, DateFieldFormat, DateOrder,
     DateSep, DecimalSymbols, Diagnostic, DiagnosticCode, DiagnosticGuard, DiagnosticSeverity,
@@ -462,15 +468,39 @@ pub use rune_core::{
 pub use rune_edit as edit;
 pub use rune_image as image;
 #[cfg(feature = "media")]
+pub use rune_media as media;
+#[cfg(feature = "media")]
 pub use rune_media::{
     AudioBackend, AudioClip, AudioClipError, AudioClipPlayer, AudioEvent, AudioInputCallback,
     AudioInputConfig, AudioInputDevice, AudioInputError, AudioInputFeeder, AudioInputState,
-    AudioInputStream, AudioLoopBounds, AudioOutput, AudioOutputError, AudioOutputSpec,
-    AudioOutputState, AudioPosition, AudioPushError, AudioRenderCallback, AudioRenderInfo,
-    AudioTrim, ByteStream, FakeMicrophone, Level, MediaInfo, MediaRequest, MediaSource,
-    MediaStream, MicPermission, NativeSurface, Player, PlayerState, RecordFormat, Recorder,
-    RecorderConfig, RecorderState, Recording, SampleFormat, Thumbnail, ThumbnailPrecision,
-    ThumbnailRequest, Thumbnails, Video, list_audio_input_devices, native_surface, probe_media,
+    AudioInputStream, AudioLoopBounds, AudioMixerOutput, AudioOutput, AudioOutputError,
+    AudioOutputSpec, AudioOutputState, AudioPosition, AudioPushError, AudioRenderCallback,
+    AudioRenderInfo, AudioTrim, BarrierFailure, BarrierStatus, BeatMarker, ByteStream,
+    CallbackPcmSource, ClockError, ClockMode, DEFAULT_FALLBACK_GOP_WINDOW,
+    DEFAULT_THUMBNAIL_MAX_SIDE, DecodePriority, DecodeTicket, DecodedThumbnail, DisplayGeometry,
+    FakeMicrophone, FakeVoice, FrameBarrier, FrameBudget, FrameClock, FrameError, FrameIndex,
+    FrameKey, FrameMemory, FrameRate, FrameRequest, FrameRingCache, FrameStorageKind, GopBatch,
+    GopBatchPlan, GopDecodeRequest, GopDecoderFactory, GopDecoderSession, GopIndex, GopRange,
+    KeyframeEntry, Level, MAX_THUMBNAIL_DIMENSION, MediaInfo, MediaRequest, MediaSource,
+    MediaStream, MicPermission, MixerConfig, MixerError, MixerEvent, MixerEventKind,
+    MultiTrackMixer, NativeSurface, NeighborWindow, OutputLimiter, PcmWindowSource,
+    PcmWindowStreamer, Player, PlayerState, RationalTime, ReadinessKind, ReadinessToken,
+    RealtimeStep, RecordFormat, Recorder, RecorderConfig, RecorderState, Recording, SampleAspect,
+    SampleFormat, ScrubDirection, ScrubError, SeekReceipt, ShuttleConfig, ShuttleEffect,
+    ShuttleEffects, ShuttleEvent, ShuttleRate, ShuttleState, ShuttleTransport, SoloMode,
+    StreamingPcmRing, StripBatchStats, StripCancelToken, StripSampleCallback, StripSampleEvent,
+    StripScopeId, Thumbnail, ThumbnailAssetId, ThumbnailCacheBudget, ThumbnailCacheInsert,
+    ThumbnailCacheKey, ThumbnailCacheStats, ThumbnailLayout, ThumbnailPoolConfig,
+    ThumbnailPoolStats, ThumbnailPrecision, ThumbnailQuality, ThumbnailRequest, ThumbnailSample,
+    ThumbnailSizeMode, ThumbnailSizeSpec, ThumbnailSlotState, ThumbnailStripCache,
+    ThumbnailStripError, ThumbnailStripHandle, ThumbnailStripPool, ThumbnailStripRequest,
+    Thumbnails, TimelineClip, TimestampTarget, TokenResolution, TrackConfig, TrackHandle,
+    TrackId as AudioTrackId, TrackRole, Video, VideoFrame, VideoFrameBuilder, Voice, VoiceError,
+    VoiceEvent, VoiceMic, VoicePushError, VoiceSpeaker, VoiceSpec, VoiceState, WarmupPlan,
+    WaveformBin, WaveformBuilder, WaveformConfig, WaveformError, WaveformJob, WaveformLevel,
+    WaveformMipmap, WaveformProgress, WaveformState, WeakVideoFrame, WindowStreamConfig,
+    list_audio_input_devices, native_surface, plan_gop_batches, probe_media,
+    resolve_thumbnail_layout, step_shuttle,
 };
 pub use rune_motion::{
     Anim, AnimExt, AnimLoop, AnimPlayback, AnimRate, Beat, Blend, Clock, CubicBezier, Curve, Decay,
@@ -513,7 +543,7 @@ pub use runtime::{
     Provided, ResolvedTextStyle, RoundedBox, Runtime, SceneClock, SelectedText, SelectionChange,
     SelectionCopyBudget, SelectionCopyInvalidated, SelectionCopyJob, SelectionCopyProgress,
     SelectionCopyResult, SelectionCopyStep, SnapshotFrame, StaticHtmlError, StaticHtmlOptions,
-    StaticHtmlSnapshot, SystemContextMenuTarget, TextLine, TextMark, TextSelection, TitlebarAction,
+    StaticHtmlSnapshot, SystemContextMenuTarget, TextHit, TextLine, TextMark, TextSelection, TitlebarAction,
     TouchHandleAnchor, TouchPhase, TouchSelectionHandle, TouchSelectionKind,
     TouchSelectionSnapshot, UnsupportedPaint, VirtualDocumentCopyRange, VirtualDocumentEndpoint,
     VirtualEdgeScrollStatus, VirtualEndpointGeometry, VirtualEndpointState, VirtualRangeGeometry,

@@ -54,6 +54,15 @@ impl RuntimeCore {
             }
             self.keep_close(Some(node_parent), &mut layers, &mut active_cache, &mut glyph_count);
             self.close_layers_for_node(i, node_parent, &mut layers, &mut active_cache, &mut glyph_count);
+            if !tree_order
+                && !self.commit.eager_scroll_cull.is_empty()
+                && !lift
+                && !raised
+                && let Some(len) = self.try_skip_deferred_cull_run(i, node_parent, vp, tree_order)
+            {
+                skip_to = paint_index + len;
+                continue;
+            }
             self.keep_open(i, glyph_count);
             let mut pinh = node_parent.map_or_else(|| self.root_inh(), |pr| self.paint.inh_scratch[pr]);
             if self.tree.nodes[i].hidden() {
@@ -234,6 +243,7 @@ impl RuntimeCore {
                         || n.vis.resolve_shape(shape_size, s, self.paint.passive_shape_mode).is_some_and(|sh| sh.overlaps())
                         || (n.vis.layer_opacity < 1.0 && own_paints(n) + usize::from(n.vis.shadows.is_empty() && self.motion.has_retreating_shadows(n.id)) >= 2))));
             let (press_k, state_scale_end, state_scale_anim) = pose::interaction_scales(&self.scene, n);
+            let press_xy = presented_press_scale_xy(&self.scene, n);
             let has_press_offset = n.handlers.get().is_some_and(|h| h.press_offset.is_some());
             let press_off = if has_press_offset {
                 [self.scene.get(n.id, P_PRESS_OX).unwrap_or(0.0), self.scene.get(n.id, P_PRESS_OY).unwrap_or(0.0)]
@@ -270,7 +280,7 @@ impl RuntimeCore {
             let (own_rotate_x, own_rotate_y) = (presented_rotate_x(&self.scene, n), presented_rotate_y(&self.scene, n));
             let own_has_3d = own_rotate_x != 0.0 || own_rotate_y != 0.0 || n.vis.has_transform_3d();
             let other_scale_active = prop_scale_anim || own_scale_anim || scale_settling || has_live_scale
-                || (static_k - 1.0).abs() > 1e-5 || (press_k - 1.0).abs() > 1e-5 || loop_scale.is_some();
+                || (static_k - 1.0).abs() > 1e-5 || (press_k - 1.0).abs() > 1e-5 || press_xy.is_some() || loop_scale.is_some();
             let pcold_sc = pcold_buf.as_ref().unwrap_or_else(|| self.paint.inh_cold_of(&pinh));
             let gpu_presence_k = gpu_presence_scale(
                 &self.tree.nodes, self.commit.memo.present_len, i, &p, &pinh, pcold_sc, self.host.renderer_kind.is_cpu(), self.paint.is_snapshot(),
@@ -404,7 +414,7 @@ impl RuntimeCore {
                 motion_cold::flight_cover_cold(self.motion.launches(), node_id, n, rect_pt, sc)
             } else { None };
             let mut r_exact = if snap_disabled { rect_pt.map(|v| v * s) } else { rect_pt.map(snap_px) };
-            let base_can_snap = !snap_disabled && p.transform.rotate == 0.0 && !own_has_3d && !n.vis.has_layer_affine();
+            let base_can_snap = !snap_disabled && p.transform.rotate == 0.0 && !own_has_3d && !n.vis.has_layer_affine() && press_xy.is_none();
             let counter_slide_parent = has_loops.then(|| paint_state::PaintState::slide_counter_parent(&self.tree.nodes, &self.motion, i)).flatten();
             let can_snap = base_can_snap && !(counter_slide_parent.is_some()
                 && paint_state::PaintState::slide_glides(&self.tree.nodes, &self.motion, self.reduced_motion, i)
@@ -525,7 +535,7 @@ impl RuntimeCore {
                 )
             };
             let pc_growth_bottom = pcold_snap.growth_bottom;
-            if snaps && unscaled && !snap_disabled && snap_layer == 0 && !is_flight && n.above.is_none()
+            if row_h >= 0.0 && snaps && unscaled && !snap_disabled && snap_layer == 0 && !is_flight && n.above.is_none()
                 && size_frac[1].is_none() && !press_gliding && frac_rest_edges.is_none()
                 && let Some(b) = self.growth_row_snapped_bottom_for(
                     i, masked_pose.map(|mp| mp.exact), rest, presented_y, r_paint_exact[3],
@@ -534,10 +544,10 @@ impl RuntimeCore {
             {
                 r[3] = b;
             }
-            let (hairline_alpha, covers_growth_edge) = if n.vis.cold.get().is_some() {
+            let (hairline_alpha, covers_growth_edge, unclamped_r3) = if n.vis.cold.get().is_some() {
                 motion_cold::apply_hairline_and_growth_card_cold(n, r_paint_exact, pc_growth_bottom, sc, s, &mut r, &mut r_exact)
             } else {
-                (1.0, false)
+                (1.0, false, r[3])
             };
             // Keep the rim opaque even when only the growth feather reaches it.
             // A closer viewport fade and the ancestor clip still belong to the caller.
@@ -554,7 +564,7 @@ impl RuntimeCore {
             if flight_dest.is_none() && let Some(py) = sp.pivot_y_px { turn_pivot[1] = py; }
             let own_turn = match gpu_presence_k {
                 Some(k) => resolve_presence_scale_turn(k, turn_pivot),
-                None => resolve_own_turn(p.transform.rotate, own_rotate_x, own_rotate_y, &n.vis, turn_pivot, sc * s),
+                None => resolve_own_turn(p.transform.rotate, own_rotate_x, own_rotate_y, &n.vis, press_xy, turn_pivot, sc * s),
             };
             let row_mask = self.paint.row_mask_at(i);
             let slow_paths::TurnBuildResult {
@@ -702,11 +712,11 @@ impl RuntimeCore {
                 can_snap, gliding, pos_gliding, steps, snap_disabled, opens_snap_layer, snap_layer, snap_rest,
                 off_d_rest, un_snapped_offset, direct_shape_turn, clip, fade, fade_origin, rounded, own_round, layer_round,
                 hit_clip, hit_fade, hit_origin, mark, o, effective_opacity, hit_opacity, kids_fade,
-                group, hover_owner, group_hidden, pressed, press_to, press_k: if screen_text { 1.0 } else { press_k }, press_anchor,
+                group, hover_owner, group_hidden, pressed, press_to, press_k: if screen_text { 1.0 } else { press_k }, press_xy, press_anchor,
                 hit_press_off, press_off_by, anchor, anchor_to,
                 exact_anchor: sp.has_exact_anchor.then_some([sp.exact_anchor_y, sp.exact_anchor_to_y]), blur, m, visible, isolate,
                 in_cache, open_cache, skip_paint, is_flight, raised, own_scale_moving,
-                scale_motion, cover, own_turn, node_turn, turn_index, growth_bottom,
+                scale_motion, cover, own_turn, node_turn, turn_index, growth_bottom, unclamped_r3,
                 in_open_layer: !layers.is_empty(), own_faded: paint_own < 1.0 || cycle_iso, loop_drawn, layers: &mut layers,
             });
             if self.tree.has_retained_layer { self.activate_retained_viewport_children(i, layers.len()); }
@@ -744,3 +754,7 @@ pub(in crate::runtime) fn transform_ime_px(r: [f32; 4], node_turn: Option<Turn>,
 #[cfg(test)]
 #[path = "build/frame_perf_tests.rs"]
 mod frame_perf_tests;
+
+#[cfg(test)]
+#[path = "build/outline_parity_tests.rs"]
+mod outline_parity_tests;

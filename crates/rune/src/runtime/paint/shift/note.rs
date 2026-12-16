@@ -54,6 +54,14 @@ pub(in crate::runtime::paint::keep) fn note_painted(
 
     let has_round = n.vis.clip_radius.is_some() || n.vis.clip_corners.is_some();
     let c = rt.paint.inh_cold_of(&rt.paint.inh_scratch[i]);
+    let growth_card_reached = n.vis.cold.get().and_then(|v| v.growth_card).is_some_and(|[inset_b, _]| {
+        if n.instant_changes() {
+            return false;
+        }
+        let reach_b = info.unclamped_r3 + inset_b * info.sc * s + 1.0;
+        bounds[3] = bounds[3].max(reach_b);
+        c.growth_bottom.is_some_and(|gb| !gb.is_finite() || gb <= reach_b)
+    });
     let base_common_ok = n.vis.cutouts.is_empty()
         && info.unmasked
         && !n.collapsing()
@@ -66,8 +74,7 @@ pub(in crate::runtime::paint::keep) fn note_painted(
         && c.scroll_dy_err.is_finite()
         && c.scroll_rigid_err.is_finite()
         && c.snap_phase_err.is_finite()
-        && !(c.growth_bottom.is_some()
-            && n.vis.cold.get().is_some_and(|v| v.growth_card.is_some()));
+        && !growth_card_reached;
     let common_ok = base_common_ok
         && !(rt.paint.row_phase_pt_at(i) != 0.0
             && n.parent().is_none_or(|p| rt.tree.nodes[p].growth.is_none()));
@@ -210,9 +217,9 @@ pub(in crate::runtime::paint::keep) fn note_painted(
         && rt.scene.get(n.id, crate::runtime::motion::props::P_PRESS_OY).unwrap_or(0.0) != 0.0;
     let sub_half_px_box =
         info.visible && (info.r[3] - info.r[1]) < 0.5 && (rt.instances.len() > start || inner_clip);
+    let has_virtual_sub_err = rt.virtual_child_sub_err(i) != 0.0;
     let non_uniform_scroll = n.scroll.is_some()
         || rt.paint.row_dy_at(i) != 0.0
-        || rt.virtual_child_sub_err(i) != 0.0
         || has_press_oy
         || sub_half_px_box;
     let mut flags = 0u16;
@@ -232,6 +239,7 @@ pub(in crate::runtime::paint::keep) fn note_painted(
 
     let c = rt.paint.inh_cold_of(&rt.paint.inh_scratch[i]);
     let contain = contain::classify_node(rt, i, info, c);
+    rt.paint.keep.recs[i].set_sub_err(has_virtual_sub_err);
     let sr = &mut rt.paint.keep.shift[i];
     sr.bounds = bounds;
     sr.cull = cull;

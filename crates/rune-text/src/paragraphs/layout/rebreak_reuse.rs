@@ -6,12 +6,10 @@ use std::rc::Rc;
 use crate::{Alignment, BrokenParagraph};
 
 use super::super::types::{
-    Paragraph, ParagraphLayout, no_wrap_ranges_in, recycle_paragraph_vec, shaped, span_boxes_in,
-    span_styles_in, spans_in,
+    Paragraph, ParagraphLayout, ShiftDelta, ShiftTable, no_wrap_ranges_in, recycle_paragraph_vec,
+    shaped, span_boxes_in, span_styles_in, spans_in,
 };
-use crate::atlas::glyph_cache::GlyphCache;
 use crate::layout::cache::Cache;
-use crate::layout::id::LayoutIds;
 use crate::{Block, Family, Flow, LineLayout, LineWidgetRun, PlacedLineWidget, Span, TextInput};
 
 struct RebreakReuseSlot {
@@ -241,8 +239,27 @@ impl<'a> RebreakSource<'a> {
         }
     }
 
+    #[inline]
+    pub(super) fn shifts_cloned(&self) -> ShiftTable {
+        self.prev()
+            .and_then(|p| p.keyed.as_ref())
+            .map_or(ShiftTable::Empty, |k| k.shifts.clone())
+    }
+
+    #[inline]
+    pub(super) fn start_byte(&self, idx: usize) -> usize {
+        let sh = self.prev().map_or(ShiftDelta::ZERO, |p| p.shift_at(idx));
+        self.old_slice()[idx].start_shifted(sh)
+    }
+
+    #[inline]
+    pub(super) fn end_byte(&self, idx: usize) -> usize {
+        let sh = self.prev().map_or(ShiftDelta::ZERO, |p| p.shift_at(idx));
+        self.old_slice()[idx].end_shifted(sh)
+    }
+
     /// Takes a uniquely owned shaped row `Rc<BrokenParagraph>` out of `old_vec[oi]` for in-place
-    /// re-breaking, swapping in a lazily allocated empty sentinel and dropping `GlyphCache` weak
+    /// re-breaking, swapping in a lazily allocated empty sentinel and dropping stale
     /// handles so `Rc::make_mut` mutates in place without stale-glyph replay.
     ///
     /// Returns `None` when borrowed or when `Rc::strong_count > 1`, leaving shared templates and
@@ -251,7 +268,6 @@ impl<'a> RebreakSource<'a> {
     pub(super) fn take_unique_layout(
         &mut self,
         oi: usize,
-        glyph_cache: &mut GlyphCache,
     ) -> Option<Rc<BrokenParagraph>> {
         let Self::Owned { old_vec, empty, .. } = self else {
             return None;
@@ -263,7 +279,6 @@ impl<'a> RebreakSource<'a> {
         let sentinel = Rc::clone(empty.get_or_insert_with(|| Rc::new(BrokenParagraph::default())));
         let taken = std::mem::replace(&mut p.layout, sentinel);
         p.set_shaped(false);
-        glyph_cache.forget(&taken);
         Some(taken)
     }
 
@@ -272,16 +287,11 @@ impl<'a> RebreakSource<'a> {
     pub(super) fn finish(
         self,
         layouts: &mut Cache<Rc<BrokenParagraph>>,
-        layout_ids: &mut LayoutIds,
-        glyph_cache: &mut GlyphCache,
     ) {
         if let Self::Owned { header, mut old_vec, empty } = self {
             for p in old_vec.drain(..) {
                 if p.is_shaped() && Rc::strong_count(&p.layout) == 1 {
-                    if p.start < p.end {
-                        glyph_cache.retire_superseded(&p.layout);
-                    }
-                    layouts.recycle_owned_layout(p.layout, layout_ids);
+                    layouts.recycle_owned_layout(p.layout);
                 }
             }
             drop(empty);

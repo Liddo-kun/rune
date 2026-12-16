@@ -292,7 +292,7 @@ metal-wgsl-compiler = ["rune-gpu/metal-wgsl-compiler", "rune-render/metal-wgsl-c
 # Apple builds omit `wgpu-hal/metal` and duplicate wgpu metallibs and construct only Rune's native
 # `Dispatch*::Custom` Metal backend so Thin LTO strips `wgpu-core` and `wgpu-hal`.
 wgpu-metal-fallback = ["metal-wgsl-compiler", "rune-gpu/wgpu-metal-fallback", "rune-media?/wgpu-metal-fallback", "rune-render/wgpu-metal-fallback"]
-# Every window and overlay exposes its elements to the OS accessibility API through AccessKit:
+# Every window and overlay exposes its elements to the OS accessibility API through `rune-a11y`:
 # UI Automation on Windows, NSAccessibility on macOS, AT-SPI on Linux, AccessibilityNodeProvider
 # on Android, and UIAccessibility on iOS (README, "Accessibility"). Nothing is built until an
 # assistive client asks. Off, the platform adapters aren't compiled; `Runtime::accessibility_tree`
@@ -336,7 +336,6 @@ rune-text = { workspace = true }
 rune-transfer = { workspace = true }
 raw-window-handle = { workspace = true }
 taffy = { workspace = true, features = ["std", "flexbox", "grid", "block_layout", "content_size"] }
-parley = { workspace = true, features = ["std"] }
 bytemuck = { workspace = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
@@ -530,6 +529,9 @@ name = "alloc"
 
 [[test]]
 name = "heap_trim_custom_alloc"
+
+[[test]]
+name = "layer_hook_unregistered"
 
 [[test]]
 name = "macos_harness"

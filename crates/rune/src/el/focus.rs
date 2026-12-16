@@ -202,7 +202,7 @@ fn chain_key_bubble<S: 'static>(
     slot: &mut Option<InputKeyFn>,
     f: impl Fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool + 'static,
 ) {
-    *slot = Some(match slot.take() {
+    rune_render::layers::register_layer_effects(); *slot = Some(match slot.take() {
         Some(prev) => Rc::new(move |mut s, key, tx| {
             Tx::took(prev(s.reborrow(), key, tx), tx) || f(downcast::<S>(s), key, tx)
         }),
@@ -214,7 +214,7 @@ fn chain_bool_handler<S: 'static>(
     slot: &mut Option<WindowFocusFn>,
     f: impl Fn(&mut S, bool, &mut Tx) + 'static,
 ) {
-    *slot = Some(match slot.take() {
+    rune_render::layers::register_layer_effects(); *slot = Some(match slot.take() {
         Some(prev) => Rc::new(move |mut s, v, tx| {
             prev(s.reborrow(), v, tx);
             let flags = super::handlers::take_chain_flags(tx);
@@ -618,7 +618,7 @@ impl El {
         /// A slider's Home and End (see [`El::on_step`]): `f` gets `false` for Home, which goes to
         /// the minimum, and `true` for End, the maximum. Without it they scroll, as elsewhere.
         [focus_cb1(step_limit)] on_step_limit<S>(f: impl Fn(&mut S, bool, &mut Tx) + 'static);
-        /// Sets a range control's numeric value when assistive technology invokes AccessKit's numeric
+        /// Sets a range control's numeric value when assistive technology invokes the numeric
         /// `SetValue` action, as a browser sets `<input type="range">` directly to the requested
         /// number.
         ///
@@ -711,7 +711,7 @@ impl El {
         mut self,
         f: impl Fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool + 'static,
     ) -> Self {
-        let focus = &mut *self.cold_mut().focus;
+        rune_render::layers::register_layer_effects(); let focus = &mut *self.cold_mut().focus;
         focus.key_preview = Some(match focus.key_preview.take() {
             Some(prev) => Rc::new(move |mut s, key, tx| {
                 Tx::took(f(downcast::<S>(s.reborrow()), key, tx), tx) || prev(s, key, tx)
@@ -783,7 +783,7 @@ impl El {
     /// The element becomes focusable, and its role `slider` unless it has another. Home and End
     /// go to the ends with [`El::on_step_limit`].
     pub fn on_step<S: 'static>(mut self, f: impl Fn(&mut S, i32, &mut Tx) + 'static) -> Self {
-        let focus = &mut self.cold_mut().focus;
+        rune_render::layers::register_layer_effects(); let focus = &mut self.cold_mut().focus;
         focus.step = Some(Rc::new(move |s, delta, tx| f(downcast::<S>(s), delta, tx)));
         if !focus.opt_out && !focus.disabled {
             focus.enabled = true;

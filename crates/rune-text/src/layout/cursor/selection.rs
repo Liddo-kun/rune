@@ -3,8 +3,8 @@
 use crate::*;
 
 use super::{
-    font_newline_width, line_clusters, line_for_cursor, line_stops, line_vertical_bounds,
-    primary_x_on_line, replaced_inline_cluster, snap_to_cluster, trailing_affinity,
+    font_newline_width, line_for_cursor, line_vertical_bounds,
+    primary_x_on_line, replaced_inline_cluster, snap_to_line_cluster, trailing_affinity,
 };
 
 #[cfg(test)]
@@ -468,27 +468,153 @@ impl RangeBoxCache {
 
 /// One visual step left (`!right`) or right (`right`), by cluster or `word`, across the line
 /// holding `(at, side)`. Returns `None` at the line's visual edge that way.
+pub(super) fn line_stops(line: &LineView<'_>, base_rtl: bool) -> Vec<(usize, f32)> {
+    #[derive(Clone, Copy)]
+    struct ClusterStop {
+        vis_idx: usize,
+        start: usize,
+        end: usize,
+        leading: f32,
+        trailing: f32,
+        rtl: bool,
+    }
+
+    let mut clusters = Vec::new();
+    let mut first_x0: Option<f32> = None;
+    let mut last_x1 = 0.0_f32;
+    for vc in line.visual_clusters() {
+        if vc.cluster.is_hard_line_break() {
+            continue;
+        }
+        if first_x0.is_none() {
+            first_x0 = Some(vc.x0);
+        }
+        last_x1 = vc.x1;
+        let r = vc.cluster.text_range();
+        let rtl = vc.cluster.is_rtl();
+        let (leading, trailing) = if rtl { (vc.x1, vc.x0) } else { (vc.x0, vc.x1) };
+        clusters.push(ClusterStop {
+            vis_idx: clusters.len(),
+            start: r.start,
+            end: r.end,
+            leading,
+            trailing,
+            rtl,
+        });
+    }
+    let Some(first_x0) = first_x0 else {
+        let m = line.metrics();
+        return vec![(line.text_range().start, m.inline_min_coord + m.offset)];
+    };
+
+    // One logical-order pass (`(start, vis_idx)`) — skipped when already sorted (LTR lines) —
+    // avoids separate `bytes` and `by_end` allocations/sorts on non-overlapping lines.
+    if !clusters.is_sorted_by_key(|c| (c.start, c.vis_idx)) {
+        clusters.sort_unstable_by_key(|c| (c.start, c.vis_idx));
+    }
+    let has_overlap = clusters.windows(2).any(|w| w[0].end > w[1].start);
+
+    let mut stops: Vec<(usize, f32)> = if has_overlap {
+        let mut bytes = Vec::with_capacity(clusters.len() * 2);
+        for c in &clusters {
+            bytes.push(c.start);
+            bytes.push(c.end);
+        }
+        bytes.sort_unstable();
+        bytes.dedup();
+        bytes.into_iter().map(|b| (b, primary_x_on_line(line, base_rtl, b))).collect()
+    } else {
+        let fallback_x = line.metrics().inline_min_coord + line.metrics().offset;
+        let (mut p_cur, mut n_cur) = (0usize, 0usize);
+        let mut best_prev: Option<ClusterStop> = None;
+        let mut last_byte: Option<usize> = None;
+        let mut out = Vec::with_capacity(clusters.len() + 1);
+        let mut emit_stop = |b: usize| {
+            if last_byte == Some(b) {
+                return;
+            }
+            last_byte = Some(b);
+            while p_cur < clusters.len() && clusters[p_cur].end <= b {
+                let c = clusters[p_cur];
+                if best_prev.is_none_or(|bp| (c.end, c.vis_idx) >= (bp.end, bp.vis_idx)) {
+                    best_prev = Some(c);
+                }
+                p_cur += 1;
+            }
+            while n_cur < clusters.len() && clusters[n_cur].start < b {
+                n_cur += 1;
+            }
+            let next = clusters.get(n_cur).copied();
+            let x = match (best_prev, next) {
+                (Some(p), Some(n)) => {
+                    if p.rtl == n.rtl {
+                        p.trailing
+                    } else {
+                        let enclosing_rtl = p.vis_idx > n.vis_idx;
+                        if p.rtl == enclosing_rtl { p.trailing } else { n.leading }
+                    }
+                }
+                (Some(p), None) => {
+                    if p.rtl == base_rtl { p.trailing } else if base_rtl { first_x0 } else { last_x1 }
+                }
+                (None, Some(n)) => {
+                    if n.rtl == base_rtl { n.leading } else if base_rtl { last_x1 } else { first_x0 }
+                }
+                (None, None) => fallback_x,
+            };
+            out.push((b, x));
+        };
+        for c in &clusters {
+            emit_stop(c.start);
+            emit_stop(c.end);
+        }
+        out
+    };
+    let cmp_stop = |a: &(usize, f32), b: &(usize, f32)| {
+        a.1.total_cmp(&b.1).then_with(|| if base_rtl { b.0.cmp(&a.0) } else { a.0.cmp(&b.0) })
+    };
+    if !stops.is_sorted_by(|a, b| cmp_stop(a, b) != std::cmp::Ordering::Greater) {
+        stops.sort_unstable_by(cmp_stop);
+    }
+    stops
+}
+
 #[doc(hidden)]
-pub fn visual_step(layout: &BrokenParagraph, at: usize, side: parley::layout::Affinity, right: bool, word: bool) -> Option<(usize, parley::layout::Affinity)> {
+#[inline]
+fn nth_visual_cluster<'a>(line: &LineView<'a>, idx: usize) -> Option<VisualClusterItem<'a>> {
+    line.visual_clusters()
+        .filter(|vc| !vc.cluster.is_hard_line_break())
+        .nth(idx)
+}
+
+pub fn visual_step(layout: &BrokenParagraph, at: usize, side: crate::Affinity, right: bool, word: bool) -> Option<(usize, crate::Affinity)> {
     let (line_ix, line) = line_for_cursor(layout, at, side)?;
     let rtl = layout.is_rtl();
-    let clusters = line_clusters(&line);
-    let stops = line_stops(&clusters, rtl, &line);
-    let snapped = snap_to_cluster(&clusters, at);
+    let stops = line_stops(&line, rtl);
+    let snapped = snap_to_line_cluster(&line, at);
     let mut pos = stops.iter().position(|&(b, _)| b == snapped).unwrap_or_else(|| {
-        let x = primary_x_on_line(&clusters, rtl, &line, snapped);
+        let x = primary_x_on_line(&line, rtl, snapped);
         stops.iter().enumerate().min_by(|(_, a), (_, b)| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(0, |(i, _)| i)
     });
+    let word_flags: Vec<(bool, bool, bool)> = if word {
+        line.visual_clusters()
+            .filter(|vc| !vc.cluster.is_hard_line_break())
+            .map(|vc| (vc.cluster.is_rtl(), vc.cluster.is_word_boundary(), vc.cluster.is_space_or_nbsp()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     if !right {
         if pos == 0 { return None; }
         pos -= 1;
-        if word && clusters.len() + 1 == stops.len() {
+        if word && word_flags.len() + 1 == stops.len() {
             while pos > 0 {
-                let (left, right_cl) = (&clusters[pos - 1], &clusters[pos]);
-                let hit = if left.rtl {
-                    left.word_boundary && (left.space || (right_cl.word_boundary && !right_cl.space))
+                let (l_rtl, l_wb, l_sp) = word_flags[pos - 1];
+                let (_, r_wb, r_sp) = word_flags[pos];
+                let hit = if l_rtl {
+                    l_wb && (l_sp || (r_wb && !r_sp))
                 } else {
-                    right_cl.word_boundary && !right_cl.space
+                    r_wb && !r_sp
                 };
                 if hit { break; }
                 pos -= 1;
@@ -497,10 +623,11 @@ pub fn visual_step(layout: &BrokenParagraph, at: usize, side: parley::layout::Af
     } else {
         if pos + 1 >= stops.len() { return None; }
         pos += 1;
-        if word && clusters.len() + 1 == stops.len() {
+        if word && word_flags.len() + 1 == stops.len() {
             while pos + 1 < stops.len() {
-                let (left, right_cl) = (&clusters[pos - 1], &clusters[pos]);
-                let hit = if left.rtl { left.word_boundary && !left.space } else { right_cl.word_boundary && !left.space };
+                let (l_rtl, l_wb, l_sp) = word_flags[pos - 1];
+                let (_, r_wb, _) = word_flags[pos];
+                let hit = if l_rtl { l_wb && !l_sp } else { r_wb && !l_sp };
                 if hit { break; }
                 pos += 1;
             }
@@ -513,23 +640,26 @@ pub fn visual_step(layout: &BrokenParagraph, at: usize, side: parley::layout::Af
 /// Whether the cluster visually immediately `right` (else left) of `(at, side)` is a space
 /// the text runs into that way (LTR going right, RTL going left).
 #[doc(hidden)]
-pub fn space_ahead(layout: &BrokenParagraph, at: usize, side: parley::layout::Affinity, right: bool) -> bool {
+pub fn space_ahead(layout: &BrokenParagraph, at: usize, side: crate::Affinity, right: bool) -> bool {
     let Some((_, line)) = line_for_cursor(layout, at, side) else { return false };
     let rtl = layout.is_rtl();
-    let clusters = line_clusters(&line);
-    let stops = line_stops(&clusters, rtl, &line);
-    if clusters.len() + 1 != stops.len() {
-        let snapped = snap_to_cluster(&clusters, at);
-        let x = primary_x_on_line(&clusters, rtl, &line, snapped);
+    let stops = line_stops(&line, rtl);
+    let cluster_count = line.visual_clusters().filter(|vc| !vc.cluster.is_hard_line_break()).count();
+    let snapped = snap_to_line_cluster(&line, at);
+    if cluster_count + 1 != stops.len() {
+        let x = primary_x_on_line(&line, rtl, snapped);
         let adj = if right {
-            clusters.iter().find(|cl| cl.x0 >= x - 0.25)
+            line.visual_clusters().find(|vc| !vc.cluster.is_hard_line_break() && vc.x0 >= x - 0.25)
         } else {
-            clusters.iter().rfind(|cl| cl.x1 <= x + 0.25)
+            line.visual_clusters().filter(|vc| !vc.cluster.is_hard_line_break() && vc.x1 <= x + 0.25).last()
         };
-        return adj.is_some_and(|cl| cl.space && cl.rtl != right);
+        return adj.is_some_and(|vc| vc.cluster.is_space_or_nbsp() && vc.cluster.is_rtl() != right);
     }
-    let snapped = snap_to_cluster(&clusters, at);
     let Some(pos) = stops.iter().position(|&(b, _)| b == snapped) else { return false };
-    let adj = if right { clusters.get(pos) } else { pos.checked_sub(1).and_then(|i| clusters.get(i)) };
-    adj.is_some_and(|cl| cl.space && cl.rtl != right)
+    let adj = if right {
+        nth_visual_cluster(&line, pos)
+    } else {
+        pos.checked_sub(1).and_then(|i| nth_visual_cluster(&line, i))
+    };
+    adj.is_some_and(|vc| vc.cluster.is_space_or_nbsp() && vc.cluster.is_rtl() != right)
 }

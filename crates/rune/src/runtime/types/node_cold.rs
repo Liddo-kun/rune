@@ -206,7 +206,7 @@ impl crate::cold::Empty for NodeRare {
             fade: 0.0,
             fade_style: crate::el::FadeStyle::SMOOTH,
             margin: 0.0,
-            anchor: false,
+            anchor: 0,
             no_anchor: false,
             resize_proportion: false,
             x_wheel: false,
@@ -285,9 +285,14 @@ impl NodeCold {
                 .saturating_add(m.shortcut.as_ref().map_or(0, String::capacity))
                 .saturating_add(m.active.as_ref().map_or(0, String::capacity))
                 .saturating_add(m.href.as_ref().map_or(0, String::capacity))
-                .saturating_add(m.controls.as_ref().map_or(0, String::capacity))
-                .saturating_add(m.owns.as_ref().map_or(0, String::capacity))
-                .saturating_add(m.test_id.as_ref().map_or(0, String::capacity));
+                .saturating_add(m.controls.as_deref().map_or(0, str::len))
+                .saturating_add(m.owns.as_deref().map_or(0, str::len))
+                .saturating_add(m.test_id.as_deref().map_or(0, str::len))
+                .saturating_add(
+                    m.settle_announce
+                        .as_deref()
+                        .map_or(0, |a| size_of_val(a).saturating_add(a.text.capacity())),
+                );
         }
         if let Some(f) = self.focus.get()
             && (self.focus.strong_count() == 1

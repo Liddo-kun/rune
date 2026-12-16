@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use parley::fontique::{Blob, Language};
+use crate::{FontBlob as Blob, Language};
 use crate::PositionedItem;
 
 use super::*;
@@ -75,8 +75,8 @@ fn count_notdef(layout: &BrokenParagraph) -> usize {
 }
 
 fn register_synthetic_cjk(ts: &mut TextSystem) {
-    let blob = Blob::new(Arc::new(make_test_font("Test CJK Fallback", &['に', '漢', '字'], false)));
-    assert!(ts.register_cjk_entries(vec![(PathBuf::from("test-cjk-fallback-7270.ttf"), blob.into())]));
+    let blob = Blob::from_vec(make_test_font("Test CJK Fallback", &['に', '漢', '字'], false));
+    assert!(ts.register_cjk_entries(vec![(PathBuf::from("test-cjk-fallback-7270.ttf"), blob)]));
     ts.invalidate_for_system_fallback();
 }
 
@@ -92,7 +92,7 @@ fn register_synthetic_arabic(ts: &mut TextSystem) {
     )));
     assert!(ts.register_script_entries(
         arab_idx,
-        vec![(PathBuf::from("test-arab-fallback-7270.ttf"), blob.into())],
+        vec![(PathBuf::from("test-arab-fallback-7270.ttf"), blob)],
     ));
     ts.invalidate_for_system_fallback();
 }
@@ -103,7 +103,7 @@ fn register_synthetic_emoji(ts: &mut TextSystem) {
         &['😀', '🚀'],
         true,
     )));
-    ts.add_symbol_entries(vec![(PathBuf::from("test-emoji-fallback-7270.ttf"), blob.into())]);
+    ts.add_symbol_entries(vec![(PathBuf::from("test-emoji-fallback-7270.ttf"), blob)]);
     ts.invalidate_for_system_fallback();
 }
 
@@ -300,7 +300,7 @@ fn mixed_note_reshapes_only_unclean_lines_matching_cold_layout_bit_for_bit() {
     assert_eq!(pl1.full_width.to_bits(), cold_pl.full_width.to_bits());
     assert_eq!(pl1.height.to_bits(), cold_pl.height.to_bits());
     assert_eq!(pl1.paragraphs.len(), cold_pl.paragraphs.len());
-    for (i, (a, b)) in pl1.paragraphs.iter().zip(cold_pl.paragraphs.iter()).enumerate() {
+    for (i, (a, b)) in pl1.resolved_paragraphs().zip(cold_pl.resolved_paragraphs()).enumerate() {
         assert_eq!(a.y.to_bits(), b.y.to_bits(), "para {i} y mismatch");
         assert_eq!(a.y_frac.to_bits(), b.y_frac.to_bits(), "para {i} y_frac mismatch");
         assert_eq!(a.height.to_bits(), b.height.to_bits(), "para {i} height mismatch");
@@ -399,7 +399,7 @@ fn shared_family_priority_same_family_bold_and_generic_prefix_force_invalidation
     )));
     ts_prio.push_installed_family_for_test(
         "RuneTestArrivingSans7270".to_owned(),
-        vec![(PathBuf::from("arriving-custom-sans-7270.ttf"), custom_blob.into())],
+        vec![(PathBuf::from("arriving-custom-sans-7270.ttf"), custom_blob)],
     );
     assert!(ts_prio.follow_async_fallbacks());
 
@@ -450,7 +450,7 @@ fn shared_family_priority_same_family_bold_and_generic_prefix_force_invalidation
     let semi_blob = Blob::new(Arc::new(INTER_SEMI));
     ts_bold.push_installed_family_for_test(
         "Inter".to_owned(),
-        vec![(PathBuf::from("inter-semibold-7270.ttf"), semi_blob.into())],
+        vec![(PathBuf::from("inter-semibold-7270.ttf"), semi_blob)],
     );
     assert!(ts_bold.follow_async_fallbacks());
 

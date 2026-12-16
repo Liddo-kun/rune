@@ -133,16 +133,18 @@ pub(super) fn resolve_stable_primary_face(
         if italic { RuneStyle::Italic } else { RuneStyle::Normal },
         RuneWeight::new(query_weight),
     );
-    for face in ts.fonts.matching_faces(id, attrs) {
+    match ts.fonts.for_each_matching_face(id, attrs, |face| {
         let Some(charmap) = face.charmap_index().charmap(face.blob().as_ref()) else {
-            continue;
+            return std::ops::ControlFlow::Continue(());
         };
         let (blob_id, face_index) = (face.blob().id(), face.index());
         let covers_printable_ascii = crate::layout::shape::printable_ascii_fully_covered_rune(blob_id, face_index, &charmap);
-        let synthesis = crate::fonts::collection::matching::compute_synthesis(&face, attrs);
-        return Some(PrimaryFace { blob_id, face_index, synthesis, covers_printable_ascii });
+        let synthesis = crate::fonts::collection::matching::compute_synthesis(face, attrs);
+        std::ops::ControlFlow::Break(PrimaryFace { blob_id, face_index, synthesis, covers_printable_ascii })
+    }) {
+        std::ops::ControlFlow::Break(primary) => Some(primary),
+        std::ops::ControlFlow::Continue(()) => None,
     }
-    None
 }
 
 /// Whether `layout` for paragraph text `words` is proven immune to additive system fallback
@@ -375,11 +377,12 @@ impl TextSystem {
             let (ls, ld, _) = span::resolve_layout_spans(spec.spans, effective_proof);
             layout_spans = ls;
             layout_disjoint = ld;
+            let mut cur = probe.shift_cursor_at(0);
             for (i, p) in probe.paragraphs.iter().enumerate() {
                 if !p.is_shaped() || p.is_base_clean() {
                     continue;
                 }
-                let (a, b) = (p.start_byte(), p.end_byte());
+                let (a, b) = p.byte_range_shifted(cur.delta_at(i));
                 if a > b || b > spec.content.len() || !spec.content.is_char_boundary(a) || !spec.content.is_char_boundary(b) {
                     return None;
                 }
@@ -496,6 +499,7 @@ impl TextSystem {
         };
 
         let pl = Rc::make_mut(&mut pl_rc);
+        pl.materialize_shifts();
         refresh_keyed_hint(pl, spec);
         if !newly_clean.is_empty() {
             let paras = Rc::make_mut(&mut pl.paragraphs);
@@ -509,7 +513,7 @@ impl TextSystem {
         loop {
             for &i in &dirty_indices {
                 let (a, b, flow, para_key) = {
-                    let p = &pl.paragraphs[i];
+                    let p = pl.paragraph(i).expect("dirty index");
                     (p.start_byte(), p.end_byte(), p.flow(), p.key)
                 };
                 let words = &spec.content[a..b];
@@ -536,11 +540,11 @@ impl TextSystem {
                 let clean = is_paragraph_base_clean(&new_layout, words, primary, spans_vec.is_empty());
                 let paras = Rc::make_mut(&mut pl.paragraphs);
                 let old_layout = std::mem::replace(&mut paras[i].layout, new_layout);
-                if a < b { self.glyph_cache.retire_superseded(&old_layout); }
-                self.layouts.recycle_owned_layout(old_layout, &mut self.layout_ids);
+                self.layouts.recycle_owned_layout(old_layout);
                 let p = &mut paras[i];
                 (p.height, p.widths, p.y_frac) = (new_h, new_w, 0.0);
                 p.set_base_clean(clean);
+                p.refresh_visual_lines();
             }
             if self.shaped_epoch == epoch_before {
                 break;
@@ -558,7 +562,7 @@ impl TextSystem {
         let mut y = if first == 0 {
             0.0f64
         } else if pl.keyed.as_ref().is_some_and(|k| k.exact_int_y) {
-            f64::from(pl.paragraphs[first].y)
+            f64::from(pl.paragraph(first).expect("first < len").y)
         } else {
             pl.paragraphs[..first].iter().fold(0.0f64, |acc, p| {
                 if p.is_shaped() {
@@ -573,22 +577,26 @@ impl TextSystem {
         let mut line_offset = if first == 0 {
             0u32
         } else {
-            let prev_p = &pl.paragraphs[first - 1];
-            prev_p.line_offset.saturating_add(flow::para_visual_lines(prev_p).min(u32::MAX as usize) as u32)
+            let prev_p = pl.paragraph(first - 1).expect("first > 0");
+            prev_p.line_offset.saturating_add(flow::para_visual_lines(prev_p.raw).min(u32::MAX as usize) as u32)
         };
         for p in &mut Rc::make_mut(&mut pl.paragraphs)[first..] {
             let shaped = p.is_shaped();
-            let want_frac = if shaped && p.layout.len() > 1 { (y - y.floor()) as f32 } else { 0.0 };
-            if shaped && (want_frac - p.y_frac).abs() > 1e-5 {
-                let words = if matches!(spec.hanging_indent, HangingIndent::Chars(_)) { &spec.content[p.start_byte()..p.end_byte()] } else { "" };
+            let multi = shaped && p.has_multiple_visual_lines();
+            let want_frac = if multi { (y - y.floor()) as f32 } else { 0.0 };
+            if multi && (want_frac - p.y_frac).abs() > 1e-5 {
+                let (ps, pe) = p.apply_byte_shift_and_get(0);
+                let words = if matches!(spec.hanging_indent, HangingIndent::Chars(_)) { &spec.content[ps..pe] } else { "" };
                 line_break::rebreak_rc_at_y_with_gaps(
                     &mut self.engine_scratch, &mut self.layouts, &mut p.layout, words, &[], crate::CodeBlockLayout::DEFAULT, 0.0,
                     spec.hanging_indent, &[], spec.style.size, scale, max_width, spec.wrap_anywhere, align, f64::from(want_frac), &[],
                 );
-                self.layout_ids.build(&p.layout);
-                (p.height, p.widths) = (if p.start == p.end { p.layout.height().max(line) } else { p.layout.height() }, [p.layout.width(), p.layout.full_width()]);
+                crate::layout::id::stamp(&p.layout);
+                (p.height, p.widths) = (if p.is_blank() { p.layout.height().max(line) } else { p.layout.height() }, [p.layout.width(), p.layout.full_width()]);
+                p.refresh_visual_lines();
             }
-            (p.y, p.y_frac, p.line_offset) = (if want_frac != 0.0 { y.floor() as f32 } else { y.round() as f32 }, want_frac, line_offset);
+            let py = if want_frac != 0.0 { y.floor() as f32 } else { y.round() as f32 };
+            p.set_placement(py, want_frac, line_offset);
             line_offset = line_offset.saturating_add(flow::para_visual_lines(p).min(u32::MAX as usize) as u32);
             y = if shaped { y + f64::from(p.height) } else if let Some(lh) = waiting_line_h { lazy::advance_waiting_y(y, p.lines, lh) } else { y + f64::from(p.height) };
         }
@@ -663,6 +671,7 @@ impl TextSystem {
             return (Some(cand), take, false);
         }
         let mut poisoned = (*cand).clone();
+        poisoned.materialize_shifts();
         for para in Rc::make_mut(&mut poisoned.paragraphs) {
             if para.is_shaped() && !para.is_base_clean() {
                 para.key ^= FALLBACK_POISON_MASK;
@@ -673,7 +682,7 @@ impl TextSystem {
     }
 
     /// Matches clean interior paragraphs between a poisoned unclean paragraph and an edit on an
-    /// edit+arrival frame, retiring only genuinely superseded layouts from `glyph_cache`.
+    /// edit+arrival frame, retaining surviving paragraphs cleanly.
     pub(super) fn match_poisoned_mid_and_retire(
         &mut self,
         found: &[Found],
@@ -702,8 +711,7 @@ impl TextSystem {
             }
         }
         for (rel, superseded) in old[before..old_mid_end].iter().enumerate() {
-            if !used_old[rel] && superseded.start < superseded.end {
-                self.glyph_cache.retire_superseded(&superseded.layout);
+            if !used_old[rel] && !superseded.is_blank() {
             }
         }
         mid_kept

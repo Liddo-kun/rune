@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use parley::FontFamilyName;
+use crate::fonts::css::FontFamilyName;
 use rune_core::tok::{Family, OpticalSize, TextStyle};
 
 use crate::engine::{
@@ -424,8 +424,11 @@ impl TextSystem {
         );
         self.follow_global_epochs();
         let cache = keep == Keep::Cached;
-        let saved_scratch = (keep == Keep::Secret)
-            .then(|| std::mem::replace(&mut *self.engine_scratch, crate::engine::EngineScratch::new()));
+        let saved_scratch = (keep == Keep::Secret).then(|| {
+            let mut secret = crate::engine::EngineScratch::new();
+            secret.set_ascii_edit_reuse_enabled(false);
+            std::mem::replace(&mut *self.engine_scratch, secret)
+        });
         let (has_indented_blocks, fit, pretty) = Self::layout_mode_flags(spec, max_width, align);
         let (shape_key, key) = if cache {
             self.compute_layout_keys(spec, scale, max_width, align, has_indented_blocks, fit, pretty)
@@ -552,7 +555,6 @@ impl TextSystem {
             if let Some(sk_remove) = source_key
                 && let Some(old) = self.layouts.remove(&sk_remove)
             {
-                self.glyph_cache.forget(&old.value);
                 let pass = old.prepared_pass();
                 let promoted = old.is_promoted() || old.used != g;
                 let min_cost = old.cost as usize;
@@ -605,7 +607,7 @@ impl TextSystem {
             fit.then_some(-justify::BASE_EM * spec.style.size * scale),
             align,
         );
-        self.layout_ids.build(&l);
+        crate::layout::id::stamp(&l);
         let adv = super::cache::single_line_advance(&l, spec.content, plain_single);
         let entry = match source {
             Source::Intrinsic => Entry::new(l.clone(), g, spec.content.len(), shape_key)

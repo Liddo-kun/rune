@@ -195,6 +195,17 @@ mod svg {
     ) -> Result<(u32, u32, Vec<u8>), ImageError> {
         Err(svg_disabled_error())
     }
+
+    pub(crate) fn clear_compiled_svg_cache() {}
+
+    pub(crate) fn svg_mip_chain_alive(
+        _: &[u8],
+        _: u32,
+        _: ImageLimits,
+        _: &dyn Fn() -> bool,
+    ) -> Option<Result<crate::Decoded, ImageError>> {
+        Some(Err(svg_disabled_error()))
+    }
 }
 #[cfg(all(test, feature = "png", feature = "jpeg", feature = "gif", feature = "webp"))]
 mod tests;
@@ -262,6 +273,7 @@ pub use jpeg_encode::encode_jpeg_rgb8;
 pub use limits::ImageLimits;
 pub use lottie::{Lottie, LottieCache, LottieCacheConfig, LottieCacheStats, LottieId, LottieStatus, LottieUrlPolicy};
 pub use mips::downsample_rgba;
+pub use mips::mip_chain_bytes;
 #[doc(hidden)]
 pub use mips::scaled_dimensions;
 #[cfg(any(test, feature = "test-hooks"))]

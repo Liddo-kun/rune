@@ -15,7 +15,8 @@ use super::brackets::find_matching_bracket;
 use super::edit::{EditOptions, handle_code_key};
 use super::fold::{FoldMap, resolve_line_starts};
 use super::gutter::{
-    EditorGutterSelect, GutterCaches, GutterOptions, GutterPlan, active_line_bg, build_gutter, gutter_caches_slot,
+    EditorGutterSelect, GutterCaches, GutterLineFill, GutterOptions, GutterPlan, ProjectedRowFill, active_line_bg,
+    build_code_pane_row_fills, build_gutter, gutter_caches_slot, project_display_line_fills, project_line_fills,
 };
 use super::{CodeEditor, CodeSurfaceOpts};
 use crate::controls::text_input::{editor_input_spec, field_shell, name_field};
@@ -97,14 +98,18 @@ impl CodeEditor {
         // Compute wrap width and gutter/active-line plan only when needed.
         let lang = self.language.as_deref();
         let model_id = self.lens.is_some().then(|| edit.model_id());
-        let call_site_key = self.surface.site_key(lang, self.highlight_key, None);
-        let base_site_key = match model_id {
-            Some(id) => self.surface.site_key(lang, self.highlight_key, Some(id)),
-            None => call_site_key,
-        };
+        self.surface.model_id = model_id;
+        let call_site_key = self.surface.layout_site_key();
+        let base_site_key = self.surface.site_key(lang, self.highlight_key, model_id);
+        let is_secure = edit.is_secure();
+        let line_fills = std::mem::take(&mut self.surface.line_fills);
+        let project_line_fills_on = self.surface.line_fills_include_gutter && !is_secure && !line_fills.is_empty();
+        let gutter_line_fills =
+            if is_secure { Vec::new() } else { std::mem::take(&mut self.surface.gutter_line_fills) };
         let show_active_line = self.highlight_active_line && !disabled;
-        let has_plan = self.surface.line_numbers || show_active_line;
-        let need_source_meta = !self.surface.folds.is_empty() || self.surface.layout_handle.is_some();
+        let has_plan = self.surface.line_numbers || show_active_line || project_line_fills_on;
+        let need_source_meta =
+            !self.surface.folds.is_empty() || self.surface.layout_handle.is_some() || project_line_fills_on;
         let source_starts = need_source_meta.then(|| resolve_line_starts(&edit.text, None));
         let source_line_count = source_starts.as_ref().map_or(0, Vec::len);
         let fold_map = if !self.surface.folds.is_empty() && !edit.is_secure() {
@@ -141,7 +146,8 @@ impl CodeEditor {
         let mut pad_x2 = 2.0 * pad_x;
         let mut wrap_pending = false;
         let mut active_line_for_syntax: Option<usize> = None;
-        let plan = if has_plan {
+        let (plan, row_fills) = if has_plan {
+            let mut display_edit_tmp: Option<TextEdit> = None;
             let (display_text, line_count, active_line) = if has_folds {
                 let focus_clamped = if edit.is_composing() {
                     edit.focus.min(edit.text.len())
@@ -159,7 +165,9 @@ impl CodeEditor {
                     if !fold_conceal.is_empty() {
                         tmp.set_concealed(fold_conceal.iter().cloned());
                     }
-                    Cow::Owned(display_text_and_caret(&tmp).0.into_owned())
+                    let text = Cow::Owned(display_text_and_caret(&tmp).0.into_owned());
+                    display_edit_tmp = Some(tmp);
+                    text
                 };
                 (display_text, source_line_count, active_src)
             } else {
@@ -198,7 +206,7 @@ impl CodeEditor {
                 line_starts: None,
                 format_numbers: self.surface.line_numbers,
             };
-            if edit.is_secure() {
+            let plan = if edit.is_secure() {
                 GutterPlan::build_with_folds_secure(
                     source_text,
                     &display_text,
@@ -218,9 +226,47 @@ impl CodeEditor {
                     has_folds.then_some(&fold_map),
                     fold_byte_map.as_ref(),
                 )
-            }
+            };
+            let row_fills = if project_line_fills_on {
+                if edit.has_display_transforms() || edit.preedit().is_some() {
+                    let display_edit: &TextEdit = match &display_edit_tmp {
+                        Some(tmp) => tmp,
+                        None => edit,
+                    };
+                    let display_starts = resolve_line_starts(&display_text, None);
+                    let display_plan_owned = (display_starts.len() != plan.visible_line_count()).then(|| {
+                        let disp_opts = GutterOptions { active_line: None, format_numbers: false, ..gutter_opts };
+                        GutterPlan::build_with_folds(
+                            &display_text,
+                            &display_text,
+                            display_starts.len(),
+                            style,
+                            disp_opts,
+                            None,
+                            None,
+                        )
+                    });
+                    let bounds_plan = display_plan_owned.as_ref().unwrap_or(&plan);
+                    let collapsed_src = fold_map
+                        .has_collapsed()
+                        .then(|| (source_starts.as_deref().unwrap_or(&[]), edit.text.len(), &plan));
+                    project_display_line_fills(
+                        &line_fills,
+                        display_edit,
+                        &display_starts,
+                        display_text.len(),
+                        collapsed_src,
+                        bounds_plan,
+                    )
+                } else {
+                    project_line_fills(&line_fills, source_starts.as_deref().unwrap_or(&[]), edit.text.len(), &plan)
+                }
+            } else {
+                Vec::new()
+            };
+            (plan, row_fills)
         } else {
-            GutterPlan::default()
+            (GutterPlan::default(), Vec::new())
         };
 
         if let Some(handle) = &self.surface.layout_handle {
@@ -316,8 +362,8 @@ impl CodeEditor {
         );
         if !self.wrap {
             field = field.nowrap();
-        } else if self.wrap_anywhere {
-            field = field.wrap_anywhere();
+        } else {
+            field = if self.wrap_anywhere { field.wrap_anywhere().wrap_greedy() } else { field.wrap_greedy() };
         }
         field = attach_layout_observer(
             field,
@@ -332,11 +378,11 @@ impl CodeEditor {
             self.surface.layout_handle.clone(),
         );
         field = spans.apply_to_el(field);
-        let line_fills = std::mem::take(&mut self.surface.line_fills);
+        let field_line_fills = if self.surface.line_fills_include_gutter { Vec::new() } else { line_fills };
         let text_decorations = std::mem::take(&mut self.surface.text_decorations);
         with_some!(field:
             (!fold_conceal.is_empty()).then_some(fold_conceal) => conceal,
-            (!line_fills.is_empty()).then_some(line_fills) => line_fills,
+            (!field_line_fills.is_empty()).then_some(field_line_fills) => line_fills,
             (!text_decorations.is_empty()).then_some(text_decorations) => text_decorations,
             self.caret_color => caret_color,
             self.caret_blink => caret_blink,
@@ -446,6 +492,8 @@ impl CodeEditor {
                 min_inner,
                 wrap: self.wrap,
                 active_bg: (self.highlight_active_line && !disabled).then(|| active_line_bg(k)),
+                row_fills,
+                gutter_line_fills,
                 stretch_body: false,
                 editor_select: gutter_select,
                 disabled,
@@ -501,19 +549,20 @@ pub(super) fn attach_layout_observer(
         el.on_layout_any_exact(move |rect, tx| {
             let _keep_alive = &mounted_pin;
             let has_valid_width = rect[2].is_finite() && rect[2] > 0.0;
-            if has_valid_width {
+            let was_pending = if has_valid_width {
                 slot.borrow_mut().record_wrap_width_for_call_site(
                     site_key,
                     call_site_key,
                     rect[2],
                     expected_gutter_w,
                     pad_x2,
-                );
+                )
             } else {
                 slot.borrow_mut().clear_wrap_width_for_call_site(site_key, call_site_key);
-            }
+                false
+            };
             let width_matches = has_valid_width && used_wrap_width.map(f32::to_bits) == Some(rect[2].to_bits());
-            let needs_rebuild = consumed_wrap && has_valid_width && !width_matches;
+            let needs_rebuild = consumed_wrap && has_valid_width && (was_pending || !width_matches);
             if let Some(handle) = &layout_handle {
                 handle.record_text_rect(rect, width_matches);
             }
@@ -543,6 +592,8 @@ pub(super) struct SurfaceBody {
     pub(super) min_inner: f32,
     pub(super) wrap: bool,
     pub(super) active_bg: Option<Color>,
+    pub(super) row_fills: Vec<ProjectedRowFill>,
+    pub(super) gutter_line_fills: Vec<GutterLineFill>,
     pub(super) stretch_body: bool,
     pub(super) editor_select: Option<EditorGutterSelect>,
     pub(super) disabled: bool,
@@ -564,6 +615,11 @@ pub(super) fn build_surface_content(k: &Kit, surface: &CodeSurfaceOpts, b: Surfa
                 .motion(Spring::NONE)
                 .motion_intent(MotionIntent::STEP),
         );
+    }
+    if !b.row_fills.is_empty() {
+        for fill_el in build_code_pane_row_fills(&b.row_fills, b.pad_y, !surface.line_numbers) {
+            code_pane = code_pane.child(fill_el);
+        }
     }
     code_pane = code_pane.child(b.code_el);
 
@@ -590,6 +646,8 @@ pub(super) fn build_surface_content(k: &Kit, surface: &CodeSurfaceOpts, b: Surfa
             b.pad_y,
             b.min_inner,
             b.active_bg,
+            &b.row_fills,
+            &b.gutter_line_fills,
             surface.on_fold_toggle.as_ref(),
             surface.fold_labels.as_ref(),
             surface.on_gutter_press.as_ref(),

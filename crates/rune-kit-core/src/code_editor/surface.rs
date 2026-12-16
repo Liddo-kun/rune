@@ -5,7 +5,7 @@ use std::rc::Rc;
 use rune::{Color, HoverOffsetHandler, LineFill, SelectionStyle, Span, TextDecoration, TextHighlight, TextStyle};
 
 use super::fold::{FoldLabelsFn, FoldToggleFn};
-use super::gutter::{GutterCaches, GutterPressFn, resolve_gutter_width_with_folds};
+use super::gutter::{GutterCaches, GutterLineFill, GutterPressFn, resolve_gutter_width_with_folds};
 use super::highlight::{HighlightSource, resolve_editor_shared_spans, resolve_shared_spans};
 use super::{CodeLayoutHandle, FoldRange, PAD_X, PAD_Y};
 use crate::syntax::{SyntaxTheme, hash_of};
@@ -36,6 +36,7 @@ pub(crate) struct CodeSurfaceOpts {
     pub(crate) site: &'static Location<'static>,
     pub(crate) key: Option<String>,
     pub(crate) cache_key: Option<u64>,
+    pub(crate) model_id: Option<u64>,
     pub(crate) label: Option<String>,
     pub(crate) description: Option<String>,
     pub(crate) syntax_theme: Option<SyntaxTheme>,
@@ -55,6 +56,8 @@ pub(crate) struct CodeSurfaceOpts {
     pub(crate) wrap_width: Option<f32>,
     pub(crate) extra_spans: Vec<Span>,
     pub(crate) line_fills: Vec<LineFill>,
+    pub(crate) gutter_line_fills: Vec<GutterLineFill>,
+    pub(crate) line_fills_include_gutter: bool,
     pub(crate) text_highlights: Vec<TextHighlight>,
     pub(crate) text_decorations: Vec<TextDecoration>,
     pub(crate) selection_color: Option<Color>,
@@ -73,6 +76,7 @@ impl CodeSurfaceOpts {
             site,
             key: None,
             cache_key: None,
+            model_id: None,
             label: None,
             description: None,
             syntax_theme: None,
@@ -92,6 +96,8 @@ impl CodeSurfaceOpts {
             wrap_width: None,
             extra_spans: Vec::new(),
             line_fills: Vec::new(),
+            gutter_line_fills: Vec::new(),
+            line_fills_include_gutter: false,
             text_highlights: Vec::new(),
             text_decorations: Vec::new(),
             selection_color: None,
@@ -105,7 +111,21 @@ impl CodeSurfaceOpts {
         }
     }
 
-    pub(crate) fn site_key(&self, language: Option<&str>, highlight_key: Option<u64>, model_id: Option<u64>) -> u64 {
+    /// Stable mounted layout-site identity independent of accessibility labels, cache keys,
+    /// syntax configuration, and buffer `model_id`, so swapping those properties at unchanged
+    /// element geometry preserves the last observed wrap width on single-instance sites.
+    pub(crate) fn layout_site_key(&self) -> u64 {
+        hash_of((
+            self.site.file(),
+            self.site.line(),
+            self.site.column(),
+            rune::memo::current_memo_site_id(),
+            self.key.as_deref(),
+            self.width.map(f32::to_bits),
+        ))
+    }
+
+    pub(crate) fn site_key(&self, _language: Option<&str>, _highlight_key: Option<u64>, model_id: Option<u64>) -> u64 {
         hash_of((
             self.site.file(),
             self.site.line(),
@@ -113,10 +133,7 @@ impl CodeSurfaceOpts {
             rune::memo::current_memo_site_id(),
             self.key.as_deref(),
             self.cache_key,
-            highlight_key,
             model_id,
-            self.label.as_deref(),
-            language,
             self.width.map(f32::to_bits),
         ))
     }
@@ -167,10 +184,23 @@ impl CodeSurfaceOpts {
         if let Some(w) = self.wrap_width {
             return ResolvedWrapWidth { wrap_width: Some(w), confirmed: false, expected_gutter_w, pad_x2 };
         }
-        if let Some(w) = gutter_slot.and_then(|slot| {
-            slot.borrow().wrap_width_for_chrome_with_fallback(site_key, call_site_key, expected_gutter_w, pad_x2)
-        }) {
-            return ResolvedWrapWidth { wrap_width: Some(w), confirmed: true, expected_gutter_w, pad_x2 };
+        if let Some(slot) = gutter_slot {
+            let layout_site = self.layout_site_key();
+            let model_site = self.model_id.map(|id| hash_of((layout_site, id)));
+            let _ = call_site_key;
+            let mut caches = slot.borrow_mut();
+            caches.bind_layout_site(site_key, layout_site, model_site);
+            if let Some(w) = caches.wrap_width_for_chrome_with_fallback(
+                site_key,
+                layout_site,
+                model_site,
+                expected_gutter_w,
+                pad_x2,
+            ) {
+                caches.set_planned_pending(site_key, false);
+                return ResolvedWrapWidth { wrap_width: Some(w), confirmed: true, expected_gutter_w, pad_x2 };
+            }
+            caches.set_planned_pending(site_key, true);
         }
         let estimated = self.estimate_wrap_width(expected_gutter_w, pad_x2);
         ResolvedWrapWidth { wrap_width: estimated, confirmed: false, expected_gutter_w, pad_x2 }
@@ -509,6 +539,33 @@ macro_rules! impl_code_surface_builders {
         /// Adds multiple full-width [`LineFill`](rune::LineFill)s.
         pub fn line_fills(mut self, fills: impl IntoIterator<Item = rune::LineFill>) -> Self {
             self.surface.line_fills.extend(fills);
+            self
+        }
+
+        /// Adds a gutter-only [`GutterLineFill`](crate::code_editor::GutterLineFill) decoration over
+        /// an inclusive 0-based logical line range.
+        pub fn gutter_line_fill(mut self, fill: crate::code_editor::GutterLineFill) -> Self {
+            self.surface.gutter_line_fills.push(fill);
+            self
+        }
+
+        /// Adds multiple gutter-only [`GutterLineFill`](crate::code_editor::GutterLineFill)s.
+        pub fn gutter_line_fills(
+            mut self,
+            fills: impl IntoIterator<Item = crate::code_editor::GutterLineFill>,
+        ) -> Self {
+            self.surface.gutter_line_fills.extend(fills);
+            self
+        }
+
+        /// Extends [`Self::line_fill`] / [`Self::line_fills`] full-bleed across both the line-number
+        /// gutter and code pane (`false` by default).
+        ///
+        /// When `false`, `line_fills` pass directly to the inner code text element unchanged. When
+        /// `true`, visible `LineFill`s are projected onto visible logical lines as aligned full-bleed
+        /// bands across both panes, with any `left_bar` drawn once along the outer left edge.
+        pub fn line_fills_include_gutter(mut self, on: bool) -> Self {
+            self.surface.line_fills_include_gutter = on;
             self
         }
 

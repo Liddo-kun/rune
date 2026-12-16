@@ -2,14 +2,15 @@
 
 use super::{
     BrokenParagraph, Color, Cow, Cursor, Flow, Hash, Hasher, ISOLATE, Paragraph, Piece, Pieces, PillChip,
-    Span, SpanBoxRun, SpanProof, SpanStyle, TextDecoration, TextFlow, cursor, cursor_geometry,
+    ShiftDelta, Span, SpanBoxRun, SpanProof, SpanStyle, TextDecoration, TextFlow, cursor, cursor_geometry,
 };
 
 impl<'a> Piece<'a> {
-    pub(crate) fn of_paragraph(k: usize, p: &'a Paragraph, disjoint_spans: bool, nowrap_width: Option<f32>) -> Piece<'a> {
+    pub(in crate::paragraphs::types) fn of_paragraph_shifted(k: usize, p: &'a Paragraph, sh: ShiftDelta, disjoint_spans: bool, nowrap_width: Option<f32>) -> Piece<'a> {
         let flow = p.flow();
-        let x = if let Some(w) = nowrap_width && flow == Flow::Rtl && p.start < p.end { (w - p.widths[0]).max(0.0) } else { 0.0 };
-        Piece { layout: &p.layout, shared: Some(&p.layout), start: p.start_byte(), end: p.end_byte(), x, y: p.y, height: p.height, flow, index: k, shaped: p.is_shaped(), pad: p.pad(), isolates: p.isolates(), disjoint_spans, whole: false, line_start: 0, line_end: p.layout.len() }
+        let (start, end) = p.byte_range_shifted(sh);
+        let x = if let Some(w) = nowrap_width && flow == Flow::Rtl && start < end { (w - p.widths[0]).max(0.0) } else { 0.0 };
+        Piece { layout: &p.layout, shared: Some(&p.layout), start, end, x, y: p.y_shifted(sh), height: p.height, flow, index: k, shaped: p.is_shaped(), pad: p.pad(), isolates: p.isolates(), disjoint_spans, whole: false, line_start: 0, line_end: p.layout.len() }
     }
 
     pub(crate) fn of_column(k: usize, cl: &'a crate::ColumnLayout, col: &'a crate::ColumnSlice) -> Piece<'a> {
@@ -296,18 +297,19 @@ impl<'a> Iterator for Pieces<'a> {
             return None;
         }
         let (k, p) = self.paragraphs.next()?;
-        (p.y <= self.bottom).then(|| Piece::of_paragraph(k, p, self.disjoint_spans, self.nowrap_width))
+        let sh = self.shift_cursor.delta_at(k);
+        (p.y_shifted(sh) <= self.bottom).then(|| Piece::of_paragraph_shifted(k, p, sh, self.disjoint_spans, self.nowrap_width))
     }
 }
 
 pub(in crate::paragraphs) fn move_line_columns(
     cl: &crate::ColumnLayout,
     at: usize,
-    side: parley::layout::Affinity,
+    side: crate::Affinity,
     down: bool,
     goal: Option<f32>,
     strict: bool,
-) -> Option<(usize, parley::layout::Affinity, f32)> {
+) -> Option<(usize, crate::Affinity, f32)> {
     let total = cl.columns.last().map_or(0, |c| c.lines.end);
     if total == 0 {
         return None;
@@ -324,7 +326,7 @@ pub(in crate::paragraphs) fn move_line_columns(
         }
         idx + 1
     } else if idx == 0 {
-        return (!strict).then_some((0, parley::layout::Affinity::Downstream, src_col.x + local_x));
+        return (!strict).then_some((0, crate::Affinity::Downstream, src_col.x + local_x));
     } else {
         idx - 1
     };
@@ -349,7 +351,7 @@ impl TextFlow<'_> {
     }
 
     /// First visual line's alphabetic baseline offset from the layout's top edge in device px
-    /// (`parley::LineMetrics::baseline`), or `None` when the flow has no finite line metrics.
+    /// (`LineMetrics::baseline`), or `None` when the flow has no finite line metrics.
     #[doc(hidden)]
     pub fn first_baseline(self) -> Option<f32> {
         let b = match self {
@@ -360,8 +362,8 @@ impl TextFlow<'_> {
                 None => c.layout.get(0).map(|line| line.metrics().baseline),
             },
             TextFlow::Paragraphs(p) => {
-                let first = p.paragraphs.first()?;
-                let base = if !first.is_shaped() || first.start == first.end {
+                let first = p.paragraph(0)?;
+                let base = if !first.is_shaped() || first.is_blank() {
                     p.blank_box[0]
                 } else {
                     first.layout.get(0).map_or(p.blank_box[0], |line| line.metrics().baseline)

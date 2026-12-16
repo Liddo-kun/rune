@@ -45,11 +45,30 @@ pub struct Dx12Instance {
     pub(crate) lib: Arc<D3d12Lib>,
     pub(crate) factory: IDXGIFactory4,
     pub(crate) allow_tearing: bool,
+    pub(crate) waitable_mode: types::Dx12UseFrameLatencyWaitableObject,
 }
 
 impl Dx12Instance {
-    /// Creates a DX12 instance using System32 `d3d12.dll` and `dxgi.dll` (zero compiler DLLs).
+    /// Creates a DX12 instance using System32 `d3d12.dll` and `dxgi.dll` (zero compiler DLLs)
+    /// with the default `Wait` frame-latency waitable-object policy.
     pub fn new(flags: types::InstanceFlags) -> Result<Self, Dx12Error> {
+        Self::new_inner(flags, types::Dx12UseFrameLatencyWaitableObject::Wait)
+    }
+
+    /// Creates a DX12 instance honoring `options` (applying environment overrides to the
+    /// frame-latency waitable-object policy).
+    pub fn new_with_options(
+        flags: types::InstanceFlags,
+        options: &types::Dx12BackendOptions,
+    ) -> Result<Self, Dx12Error> {
+        let waitable_mode = options.latency_waitable_object.clone().with_env();
+        Self::new_inner(flags, waitable_mode)
+    }
+
+    fn new_inner(
+        flags: types::InstanceFlags,
+        waitable_mode: types::Dx12UseFrameLatencyWaitableObject,
+    ) -> Result<Self, Dx12Error> {
         let lib = D3d12Lib::load()?;
         let validation = flags.contains(types::InstanceFlags::VALIDATION);
         if validation {
@@ -61,6 +80,7 @@ impl Dx12Instance {
             lib,
             factory,
             allow_tearing,
+            waitable_mode,
         })
     }
 
@@ -156,6 +176,15 @@ impl Dx12Instance {
         hwnd: windows::Win32::Foundation::HWND,
     ) -> Dx12Surface {
         Dx12Surface::for_hwnd(self.factory.clone(), self.allow_tearing, hwnd)
+            .with_waitable_mode(self.waitable_mode.clone())
+    }
+
+    /// Wraps a live `IDXGIAdapter1` enumerated from this instance's DXGI factory without creating
+    /// a D3D12 device.
+    pub fn wrap_dxgi_adapter(&self, raw: IDXGIAdapter1) -> Option<Dx12Adapter> {
+        // SAFETY: `raw` is a live `IDXGIAdapter1`.
+        let desc = unsafe { raw.GetDesc1() }.ok()?;
+        Some(self.wrap_adapter(raw, desc))
     }
 
     fn wrap_adapter(&self, raw: IDXGIAdapter1, desc: DXGI_ADAPTER_DESC1) -> Dx12Adapter {
@@ -207,6 +236,10 @@ impl Dx12Adapter {
 
     pub fn luid(&self) -> LUID {
         self.desc.AdapterLuid
+    }
+
+    pub fn raw_dxgi_adapter(&self) -> &IDXGIAdapter1 {
+        &self.raw
     }
 
     #[must_use]
@@ -515,12 +548,23 @@ impl Dx12Device {
         desc: &types::TextureDescriptor<types::Label<'_>, &[types::TextureFormat]>,
         initial_state: D3D12_RESOURCE_STATES,
     ) -> Dx12Texture {
-        Dx12Texture::from_existing(
+        self.texture_from_raw_plane(resource, desc, initial_state, 0)
+    }
+
+    pub fn texture_from_raw_plane(
+        &self,
+        resource: ID3D12Resource,
+        desc: &types::TextureDescriptor<types::Label<'_>, &[types::TextureFormat]>,
+        initial_state: D3D12_RESOURCE_STATES,
+        plane_slice: u32,
+    ) -> Dx12Texture {
+        Dx12Texture::from_existing_plane(
             self.raw.clone(),
             Arc::clone(&self.heaps),
             resource,
             desc,
             initial_state,
+            plane_slice,
         )
     }
 

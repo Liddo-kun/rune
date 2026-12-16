@@ -6,6 +6,7 @@ use rune::{Anim, Color, El, IntoPressHandler, Live, MotionIntent, Spring, Transi
 use super::ghost::{SortableGhostContent, drag_count_badge};
 use super::labels::{LabelsFn, SortableLabel, resolve as resolve_label};
 use super::machine::{SortableState, SortableTarget};
+use super::types::SortableLiftStyle;
 use crate::{Kit, nonblank};
 
 /// Default opacity of the floating dragged copy in [`SortableDragPresentation::Ghost`].
@@ -350,35 +351,6 @@ impl SortableItem {
     }
 }
 
-/// Applies role, label, optional description, selection, outline metadata, and `position_in_set`
-/// to an item slot.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_item_slot_a11y(
-    mut slot: El,
-    tree_mode: bool,
-    label: String,
-    description: Option<String>,
-    selected: bool,
-    level: Option<u32>,
-    expanded: Option<bool>,
-    position_in_set: Option<(usize, usize)>,
-    fallback_pos: (usize, usize),
-) -> El {
-    let role = if tree_mode { "treeitem" } else { "listitem" };
-    let (pos, size) = position_in_set.unwrap_or(fallback_pos);
-    slot = slot.role(role).label(label).focus_selected(selected).position_in_set(pos, size);
-    if let Some(desc) = description {
-        slot = slot.description(desc);
-    }
-    if let Some(level) = level {
-        slot = slot.level(level);
-    }
-    if let Some(open) = expanded {
-        slot = slot.expanded(open);
-    }
-    slot
-}
-
 /// Applies the kit's inset focus ring (matching `ListRow`) using `border_focus`.
 pub(crate) fn apply_slot_focus_ring_color(slot: El, border_focus: Color) -> El {
     slot.focus_ring(SLOT_FOCUS_RING_WIDTH, SLOT_FOCUS_RING_OFFSET, border_focus)
@@ -421,6 +393,7 @@ pub struct SortableGroup {
     pub(crate) description: Option<String>,
     pub(crate) header: Option<El>,
     pub(crate) collapsed: bool,
+    pub(crate) locked: bool,
     pub(crate) empty_placeholder: Option<El>,
     pub(crate) items: Vec<SortableItem>,
 }
@@ -439,6 +412,7 @@ impl SortableGroup {
             description: None,
             header: None,
             collapsed: false,
+            locked: false,
             empty_placeholder: None,
             items: Vec::new(),
         }
@@ -463,6 +437,13 @@ impl SortableGroup {
     /// header as a drop target (appending dropped items to the group).
     pub fn collapsed(mut self, collapsed: bool) -> Self {
         self.collapsed = collapsed;
+        self
+    }
+
+    /// Confines this group so items inside it may still reorder within it, but cannot move out of
+    /// it and items from other groups cannot move into it (default `false`).
+    pub fn locked(mut self, locked: bool) -> Self {
+        self.locked = locked;
         self
     }
 
@@ -493,6 +474,8 @@ pub(crate) struct ItemStyleCtx<'a> {
     pub gap: f32,
     pub drag_count: usize,
     pub presentation: SortableDragPresentation,
+    pub lift_style: SortableLiftStyle,
+    pub clamp_bounds: Option<[f32; 4]>,
     pub list_spring: Spring,
     pub snapshot: &'a SortableState,
     pub is_pointer_dragged: bool,
@@ -502,19 +485,38 @@ pub(crate) struct ItemStyleCtx<'a> {
     /// When `true` in `Lift` mode, the dragged item is rendered by the host-level floating copy
     /// because its source slot has scrolled outside the visible virtual viewport.
     pub hide_inline_lift: bool,
+    /// When `true` (host-owned item roles), marks the `"inner"` layout wrapper `role("none")` so
+    /// AccessKit does not interpose a `Role::Group` around the host row.
+    pub transparent_wrapper: bool,
 }
 
 /// Wraps an item's arbitrary content element with Lift / Ghost / Indicator styling.
 pub(crate) fn style_item_inner(content: El, ctx: ItemStyleCtx<'_>, k: &Kit) -> El {
     let is_secondary_dragged = ctx.is_in_drag_group && !ctx.is_pointer_dragged;
     let mut inner = el().key("inner").w_full().radius(k.radius.sm).child(content);
+    if ctx.transparent_wrapper {
+        inner = inner.role("none");
+    }
     match ctx.presentation {
         SortableDragPresentation::Lift => {
-            let shift = if ctx.is_pointer_dragged && ctx.hide_inline_lift {
+            let raw_shift = if ctx.is_pointer_dragged && ctx.hide_inline_lift {
                 0.0
             } else {
                 ctx.snapshot.item_shift(ctx.group_id, ctx.index, ctx.gap)
             };
+            let (shift, clamp_vh) = if ctx.is_pointer_dragged && !ctx.hide_inline_lift && ctx.clamp_bounds.is_some() {
+                super::ghost::clamp_lift_shift(
+                    raw_shift,
+                    ctx.snapshot.dragged_rect(),
+                    ctx.snapshot.current_scroll_offset() - ctx.snapshot.start_scroll_offset(),
+                    ctx.clamp_bounds,
+                )
+            } else {
+                (raw_shift, None)
+            };
+            if let Some(vh) = clamp_vh {
+                inner = inner.max_h(vh).clip_soft(0.0);
+            }
             inner = inner
                 .opacity_motion(Anim::INSTANT)
                 .matched(format!("{}-fly-{}", ctx.list_key, ctx.item_id))
@@ -527,13 +529,16 @@ pub(crate) fn style_item_inner(content: El, ctx: ItemStyleCtx<'_>, k: &Kit) -> E
                     if ctx.drag_count > 1 {
                         inner = inner.child(drag_count_badge(ctx.list_key, ctx.drag_count, k));
                     }
-                    inner = k.elevate(
-                        inner
-                            .raise()
-                            .offset_motion(Anim::INSTANT)
-                            .fill(crate::over(k.c.layer_02, k.c.bg_base)),
-                        &k.elevation.raised,
-                    );
+                    inner = inner.raise().offset_motion(Anim::INSTANT);
+                    match ctx.lift_style.flat_alpha() {
+                        Some(alpha) => inner = inner.layer_opacity(alpha),
+                        None => {
+                            inner = k.elevate(
+                                inner.fill(crate::over(k.c.layer_02, k.c.bg_base)),
+                                &k.elevation.raised,
+                            );
+                        }
+                    }
                 }
             } else if is_secondary_dragged {
                 inner = inner.opacity(DIMMED_ROW_OPACITY).motion_intent(MotionIntent::CUT);

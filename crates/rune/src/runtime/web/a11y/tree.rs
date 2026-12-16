@@ -75,7 +75,7 @@ impl RuntimeCore {
     }
 
     /// Active BCP 47 language for `[data-rune-a11y]`'s `lang` attribute, when set.
-    pub(crate) fn web_a11y_root_lang(&self) -> Option<parley::fontique::Language> {
+    pub(crate) fn web_a11y_root_lang(&self) -> Option<crate::text::Language> {
         self.text.current_language()
     }
 
@@ -133,7 +133,7 @@ impl RuntimeCore {
                 last_flow_parent = None;
                 continue;
             }
-            let busy = n.a11y.more.as_deref().is_some_and(|m| m.busy);
+            let busy = n.a11y.more.as_deref().is_some_and(|m| m.busy());
             let test_id = n.a11y.more.as_deref().and_then(|m| m.test_id.as_deref()).filter(|s| !s.is_empty()).map(str::to_owned);
             // A page hands every horizontal viewport to the DOM: iOS scrolls it natively, at the
             // compositor's rate, with axis locking, momentum and text selection.

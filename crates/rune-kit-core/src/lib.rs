@@ -72,8 +72,8 @@ pub use chart::{BarChart, LineChart};
 #[cfg(feature = "code-editor")]
 pub use code_editor::{
     CodeEditor, CodeLayoutHandle, CodeLayoutOptions, CodeLayoutSnapshot, CodeView, FOLD_LANE_WIDTH, FoldByteMap,
-    FoldLabel, FoldMap, FoldRange, GutterEvent, GutterPhase, IndentStyle, LineNumberGutter, SourceAnchor,
-    VisibleLineMetrics, VisualRow,
+    FoldLabel, FoldMap, FoldRange, GutterEvent, GutterLineFill, GutterPhase, IndentStyle, LineNumberGutter,
+    SourceAnchor, VisibleLineMetrics, VisualRow,
 };
 pub use containers::accordion::Accordion;
 pub use containers::accordion::AccordionItem;
@@ -254,8 +254,11 @@ pub use number_pad::{
     date_time_disabled_digits, key_event_to_pad_key, pad_key_to_key_event, time_disabled_digits,
 };
 pub use overlays::combobox::Combobox;
+pub use overlays::combobox::ComboboxChipRemove;
+pub use overlays::combobox::ComboboxChipState;
 pub use overlays::combobox::ComboboxEffect;
 pub use overlays::combobox::ComboboxEvent;
+pub use overlays::combobox::ComboboxLabels;
 pub use overlays::combobox::ComboboxOption;
 pub use overlays::combobox::ComboboxPhase;
 pub use overlays::combobox::ComboboxState;
@@ -366,11 +369,11 @@ pub use shell::Toolbar;
 pub use shell::WindowTitlebar;
 #[cfg(feature = "sortable")]
 pub use sortable::{
-    AutoScrollConfig, AutoScrollStep, KeyboardStep, SortableCancelXPolicy, SortableDragPresentation, SortableDropOnto,
-    SortableEffect, SortableEvent, SortableGroup, SortableGroupLayout, SortableHandle, SortableHitPolicy, SortableItem,
-    SortableItemLayout, SortableKeyboardMode, SortableLabel, SortableLayout, SortableList, SortableMove,
-    SortableMultiMove, SortablePhase, SortableReveal, SortableState, SortableTarget, watch_ghost_host,
-    watch_scroll_viewport,
+    AutoScrollConfig, AutoScrollStep, DEFAULT_FLAT_LIFT_OPACITY, KeyboardStep, SortableCancelXPolicy,
+    SortableDragPresentation, SortableDropOnto, SortableEffect, SortableEvent, SortableGroup, SortableGroupLayout,
+    SortableHandle, SortableHitPolicy, SortableItem, SortableItemLayout, SortableItemRole, SortableKeyboardMode,
+    SortableLabel, SortableLayout, SortableLiftStyle, SortableList, SortableMove, SortableMultiMove, SortablePhase,
+    SortableReveal, SortableState, SortableTarget, watch_ghost_host, watch_scroll_viewport,
 };
 #[cfg(feature = "swipe-row")]
 pub use swipe_row::{
@@ -409,10 +412,11 @@ pub use tokens::kit::Type;
 pub use tokens::legible::legible;
 pub use tokens::legible::legible_on_all;
 pub use tokens::metrics::{
-    BadgeMetrics, ButtonMetrics, BySize, CalloutMetrics, CheckboxColors, DialogMetrics, FieldMetrics,
-    FocusRingMetrics, IconButtonLook, IconButtonMetrics, ImageZoomMetrics, KeybindMetrics, MenuCheckPlacement,
-    MenuMetrics, Metrics, PopoverMetrics, PopupBackdrop, PopupRowMetrics, ProgressMetrics, RadioLook,
-    SegmentedMetrics, SelectMetrics, StandardSwitchMetrics, SwitchLook, SwitchMetrics, TextAreaMetrics,
+    AccordionMetrics, BadgeMetrics, ButtonMetrics, BySize, CalloutMetrics, CheckboxColors, CheckboxMetrics,
+    DialogMetrics, FieldMetrics, FocusRingMetrics, IconButtonLook, IconButtonMetrics, ImageZoomMetrics, KeybindMetrics,
+    MenuCheckPlacement, MenuMetrics, Metrics, PopoverMetrics, PopupBackdrop, PopupRowMetrics, ProgressMetrics,
+    RadioLook, SegmentedLook, SegmentedMetrics, SelectMetrics, StandardSwitchMetrics, SwitchLook, SwitchMetrics,
+    TabStripMetrics, TextAreaMetrics,
 };
 pub use tokens::palette::PaletteFocus;
 pub use tokens::palette::PaletteSeed;
@@ -427,6 +431,7 @@ pub use tree::TreeItem;
 pub use tree::TreeKey;
 pub use tree::TreeModel;
 pub use tree::TreeRow;
+pub use tree::TreeSelectCause;
 pub use tree::TreeStyle;
 pub use tree::file_icon;
 pub use tree::natural_cmp;

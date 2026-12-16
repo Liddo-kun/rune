@@ -191,12 +191,25 @@ mod wayland_tests {
         assert_eq!(outcome.occluded, Some(true));
 
         let (rects, count) = opaque_region_rects(800, 600, 10.0);
-        assert_eq!(count, 2);
-        assert_eq!(rects[0], (0, 0, 800, 590));
-        assert_eq!(rects[1], (10, 590, 780, 10));
+        assert_eq!(count, 3);
+        assert_eq!(rects[0], (10, 0, 780, 10));
+        assert_eq!(rects[1], (0, 10, 800, 580));
+        assert_eq!(rects[2], (10, 590, 780, 10));
 
-        let (_, full_count) = opaque_region_rects(800, 600, 0.0);
+        let (short_rects, short_count) = opaque_region_rects(800, 16, 10.0);
+        assert_eq!(short_count, 1);
+        assert_eq!(short_rects[0], (8, 0, 784, 16));
+
+        let (narrow_rects, narrow_count) = opaque_region_rects(16, 600, 10.0);
+        assert_eq!(narrow_count, 1);
+        assert_eq!(narrow_rects[0], (0, 8, 16, 584));
+
+        let (_, tiny_count) = opaque_region_rects(16, 16, 10.0);
+        assert_eq!(tiny_count, 0);
+
+        let (full_rects, full_count) = opaque_region_rects(800, 600, 0.0);
         assert_eq!(full_count, 1);
+        assert_eq!(full_rects[0], (0, 0, i32::MAX, i32::MAX));
 
         let caps_bytes: Vec<u8> = [1u32, 2, 4].into_iter().flat_map(u32::to_le_bytes).collect();
         let caps = parse_wm_capabilities(&caps_bytes);
@@ -535,4 +548,230 @@ fn wayland_set_parent_rejects_cross_display_and_self_parent() {
     assert!(!can_set_wayland_parent(0x1000, child, 0x2000, parent), "cross-display must be rejected");
     assert!(!can_set_wayland_parent(0x1000, child, 0x1000, child), "self-parent must be rejected");
     assert!(!can_set_wayland_parent(0, child, 0, parent), "null display must be rejected");
+}
+
+#[test]
+fn event_sink_coalesces_92_configure_burst_preserving_interleaved_events_and_slot() {
+    use crate::dpi::{PhysicalPosition, PhysicalSize};
+    use crate::event::{DeviceId, WindowEvent};
+    use crate::unix::{EventSink, QueuedEvent};
+    use crate::window::WindowId;
+
+    let mut sink = EventSink::new();
+    let win = WindowId(1);
+    for i in 1u32..=92 {
+        sink.push_window_event(
+            WindowEvent::CursorMoved {
+                device_id: DeviceId::dummy(),
+                position: PhysicalPosition::new(f64::from(i), f64::from(i) * 2.0),
+            },
+            win,
+        );
+        if i == 1 {
+            sink.push_window_event(WindowEvent::Occluded(false), win);
+        }
+        sink.push_resized_coalesced(PhysicalSize::new(800 + i, 600 + i), win);
+    }
+    sink.push_window_event(
+        WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(999.0, 999.0),
+        },
+        win,
+    );
+
+    let drained: Vec<QueuedEvent> = sink.drain().collect();
+    assert_eq!(drained.len(), 95);
+    assert!(matches!(
+        &drained[1],
+        QueuedEvent::Window { window_id, event: WindowEvent::Occluded(false) } if *window_id == win
+    ));
+
+    let resize_positions: Vec<(usize, PhysicalSize<u32>)> = drained
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, ev)| match ev {
+            QueuedEvent::Window { window_id, event: WindowEvent::Resized(sz) }
+                if *window_id == win =>
+            {
+                Some((idx, *sz))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resize_positions, vec![(93, PhysicalSize::new(892, 692))]);
+
+    let cursor_xs: Vec<f64> = drained
+        .iter()
+        .filter_map(|ev| match ev {
+            QueuedEvent::Window {
+                window_id,
+                event: WindowEvent::CursorMoved { position, .. },
+            } if *window_id == win => Some(position.x),
+            _ => None,
+        })
+        .collect();
+    let mut expected_xs: Vec<f64> = (1u32..=92).map(f64::from).collect();
+    expected_xs.push(999.0);
+    assert_eq!(cursor_xs, expected_xs);
+}
+
+#[test]
+fn event_sink_resize_coalescing_isolates_windows_and_respects_barriers_and_round_trips() {
+    use crate::dpi::PhysicalSize;
+    use crate::event::WindowEvent;
+    use crate::unix::{EventSink, QueuedEvent};
+    use crate::window::WindowId;
+
+    let w1 = WindowId(1);
+    let w2 = WindowId(2);
+    let a = PhysicalSize::new(640, 480);
+    let b = PhysicalSize::new(800, 600);
+    let c = PhysicalSize::new(1024, 768);
+    let d = PhysicalSize::new(1280, 720);
+
+    // Multi-window isolation (including cross-window barriers).
+    let mut sink = EventSink::new();
+    sink.push_resized_coalesced(a, w1);
+    sink.push_resized_coalesced(b, w2);
+    sink.push_scale_factor_changed(w2, 2.0, c);
+    sink.push_resized_coalesced(c, w1);
+    sink.push_resized_coalesced(d, w2);
+    let drained: Vec<QueuedEvent> = sink.drain().collect();
+    assert_eq!(drained.len(), 4);
+    assert!(matches!(
+        &drained[0],
+        QueuedEvent::Window { window_id, event: WindowEvent::Resized(s) }
+            if *window_id == w2 && *s == b
+    ));
+    assert!(matches!(
+        &drained[1],
+        QueuedEvent::ScaleFactorChanged { window_id, .. } if *window_id == w2
+    ));
+    assert!(matches!(
+        &drained[2],
+        QueuedEvent::Window { window_id, event: WindowEvent::Resized(s) }
+            if *window_id == w1 && *s == c
+    ));
+    assert!(matches!(
+        &drained[3],
+        QueuedEvent::Window { window_id, event: WindowEvent::Resized(s) }
+            if *window_id == w2 && *s == d
+    ));
+
+    // ScaleFactorChanged barrier: [A, B, ScaleFactorChanged, C, D] -> [B, ScaleFactorChanged, D].
+    sink.push_resized_coalesced(a, w1);
+    sink.push_resized_coalesced(b, w1);
+    sink.push_scale_factor_changed(w1, 1.5, b);
+    sink.push_resized_coalesced(c, w1);
+    sink.push_resized_coalesced(d, w1);
+    let drained: Vec<QueuedEvent> = sink.drain().collect();
+    assert_eq!(drained.len(), 3);
+    assert!(matches!(
+        &drained[0],
+        QueuedEvent::Window { window_id, event: WindowEvent::Resized(s) }
+            if *window_id == w1 && *s == b
+    ));
+    assert!(matches!(
+        &drained[1],
+        QueuedEvent::ScaleFactorChanged { window_id, .. } if *window_id == w1
+    ));
+    assert!(matches!(
+        &drained[2],
+        QueuedEvent::Window { window_id, event: WindowEvent::Resized(s) }
+            if *window_id == w1 && *s == d
+    ));
+
+    // CloseRequested and Destroyed barriers stop coalescing for the same window.
+    for barrier in [WindowEvent::CloseRequested, WindowEvent::Destroyed] {
+        sink.push_resized_coalesced(a, w1);
+        sink.push_resized_coalesced(b, w1);
+        sink.push_window_event(barrier.clone(), w1);
+        sink.push_resized_coalesced(c, w1);
+        sink.push_resized_coalesced(d, w1);
+        let drained: Vec<QueuedEvent> = sink.drain().collect();
+        assert_eq!(drained.len(), 3);
+        assert!(matches!(
+            &drained[0],
+            QueuedEvent::Window { window_id, event: WindowEvent::Resized(s) }
+                if *window_id == w1 && *s == b
+        ));
+        assert!(matches!(
+            &drained[1],
+            QueuedEvent::Window { window_id, event } if *window_id == w1 && *event == barrier
+        ));
+        assert!(matches!(
+            &drained[2],
+            QueuedEvent::Window { window_id, event: WindowEvent::Resized(s) }
+                if *window_id == w1 && *s == d
+        ));
+    }
+
+    // Round-trip [Resized(B), Resized(A)] coalesces to [Resized(A)].
+    sink.push_resized_coalesced(b, w1);
+    sink.push_resized_coalesced(a, w1);
+    let drained: Vec<QueuedEvent> = sink.drain().collect();
+    assert_eq!(drained.len(), 1);
+    assert!(matches!(
+        &drained[0],
+        QueuedEvent::Window { window_id, event: WindowEvent::Resized(s) }
+            if *window_id == w1 && *s == a
+    ));
+}
+
+#[test]
+fn xcursor_rejects_out_of_bounds_hotspot_and_bounds_cache_entries_and_bytes() {
+    use std::sync::Arc;
+    use crate::cursor::CursorIcon;
+    use super::xcursor::{BoundedXCursorCache, XCursorImage, parse_xcursor};
+
+    // Build minimal valid 1x1 XCursor binary, then verify xhot >= width is rejected.
+    let make_xcur = |w: u32, h: u32, xhot: u32, yhot: u32| -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"Xcur");
+        out.extend_from_slice(&16u32.to_le_bytes()); // header len
+        out.extend_from_slice(&0x0001_0000u32.to_le_bytes()); // version
+        out.extend_from_slice(&1u32.to_le_bytes()); // ntoc
+        // TOC entry (12 bytes): type, subtype (size), position (16 + 12 = 28)
+        out.extend_from_slice(&0xfffd_0002u32.to_le_bytes());
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&28u32.to_le_bytes());
+        // Image chunk header (36 bytes)
+        out.extend_from_slice(&36u32.to_le_bytes());
+        out.extend_from_slice(&0xfffd_0002u32.to_le_bytes());
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&h.to_le_bytes());
+        out.extend_from_slice(&xhot.to_le_bytes());
+        out.extend_from_slice(&yhot.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // delay
+        out.resize(out.len() + (w * h * 4) as usize, 0xff);
+        out
+    };
+    assert!(parse_xcursor(&make_xcur(4, 4, 3, 3), 4).is_some());
+    assert!(parse_xcursor(&make_xcur(4, 4, 4, 0), 4).is_none());
+    assert!(parse_xcursor(&make_xcur(4, 4, 0, 4), 4).is_none());
+
+    // Bounded cache enforces both max_entries and max_bytes with FIFO eviction.
+    let img = |bytes: usize| {
+        Some(Arc::new(XCursorImage {
+            width: 1,
+            height: 1,
+            xhot: 0,
+            yhot: 0,
+            argb: vec![0u8; bytes],
+        }))
+    };
+    let mut cache = BoundedXCursorCache::new(2, 100);
+    cache.insert((CursorIcon::Default, 24), img(40));
+    cache.insert((CursorIcon::Pointer, 24), img(40));
+    assert_eq!((cache.len(), cache.total_bytes()), (2, 80));
+    cache.insert((CursorIcon::Text, 24), img(40));
+    assert_eq!((cache.len(), cache.total_bytes()), (2, 80));
+    assert!(cache.get(&(CursorIcon::Default, 24)).is_none());
+    assert!(cache.get(&(CursorIcon::Text, 24)).is_some());
+    // Single entry exceeding max_bytes is skipped rather than overflowing budget.
+    cache.insert((CursorIcon::Wait, 24), img(120));
+    assert_eq!((cache.len(), cache.total_bytes()), (2, 80));
 }

@@ -8,6 +8,8 @@ use super::*;
 use super::super::*;
 
 impl RuntimeCore {
+    #[cold]
+    #[inline(never)]
     pub(super) fn snapshot_node_box(&mut self, node: primitives::NodePaint<'_>) -> [f32; 4] {
         let primitives::NodePaint {
             i, s, now, pinh, pinh_clip, pcold_buf, r, r_exact, raw_edges, shape: (snaps, _, shape_size),
@@ -504,6 +506,10 @@ impl RuntimeCore {
         s: f32,
         key: Option<&str>,
     ) {
+        if !self.paint.is_masked_snapshot_pass() {
+            let (pid, pgen) = pixels.signature();
+            self.paint.fast.headless_pixels.push((i, pid, pgen));
+        }
         let inv_s = inv_scale(s);
         let n = &self.tree.nodes[i];
         let has_wrap = n.vis.pixels_wrap.is_some();
@@ -614,6 +620,9 @@ impl RuntimeCore {
         let pos = [(r[0] + r[2] - drawn) * 0.5, (r[1] + r[3] - drawn) * 0.5];
         let rect = xywh_pt([pos[0], pos[1], drawn, drawn], inv_s);
         let kind = crate::runtime::hooks::icon_kind_source(&mut self.text, ic);
+        if !self.paint.is_masked_snapshot_pass() && kind == crate::text::IconKind::AnimatedMono {
+            self.observe_headless_animated_icon(i, ic, o, color);
+        }
         let (tint, wrap_alpha) = if kind == crate::text::IconKind::Color && !icon_one_color {
             let a = (color.a * o).clamp(0.0, 1.0);
             (None, a < 0.9999)

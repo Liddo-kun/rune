@@ -10,7 +10,7 @@ Rune runs natively on Android without `winit`'s event loop at runtime: a small K
   - `stack.rs`, `page.rs` (`page/`): in-activity full-screen page stack supporting `open_window`, `App::window`, `WindowHandle` routing, Escape-first Back navigation, `on_close_request`, and `on_close`.
   - `input.rs`, `ime_window.rs`, `editor.rs`: `InputConnection` key/IME translation, UTF-16 paragraph-window cache, and `EditorInfo` (`inputType` / `imeOptions`) mapping.
   - `selection.rs`, `selection_jni.rs`: pure state machine and JNI bridge for native selection handles, floating `ActionMode` toolbar, `Magnifier`, and 4-second caret-handle timeout.
-  - `a11y.rs` (with `crates/rune/src/a11y/android/`): TalkBack `AccessibilityNodeProvider` and touch-exploration hover via `accesskit_android`.
+  - `a11y.rs` (with `crates/rune/src/a11y/android/`): TalkBack `AccessibilityNodeProvider` and touch-exploration hover via Rune's owned `rune-a11y` Android JNI bridge (`jni-sys`).
   - `haptics.rs`: haptic feedback dispatch via `View.performHapticFeedback` and `HapticFeedbackConstants`.
   - `links.rs`: incoming `Intent.ACTION_VIEW` URL validation and strict UTF-16 JNI decoding into `App::on_open_url`.
   - `logcat.rs`: forwards `stdout`, `stderr`, and Rust panics to Android logcat under tag `Rune`.
@@ -25,6 +25,7 @@ Rune runs natively on Android without `winit`'s event loop at runtime: a small K
   - `RuneSelectionOverlay`: native theme selection-handle `PopupWindow`s (48dp touch targets), floating `ActionMode` toolbar, and `Magnifier` (API 28+).
   - `RuneClipboard` / `RuneClipboardProvider`: wraps Android's `ClipboardManager` for plain text, HTML, sensitive secrets (`ClipDescription.EXTRA_IS_SENSITIVE`), change revisions (`OnPrimaryClipChangedListener`), image paste via `ContentResolver`, and image copy via an unexported `ContentProvider`.
   - `RuneCredentials`: backs `rune::credentials::Credentials::system()` with a non-exportable `AndroidKeyStore` AES-256-GCM key (fresh random 96-bit IV per write, canonical `(service, account)` GCM AAD) and `MODE_PRIVATE` `SharedPreferences` (`dev.rune.credentials.v1`). Apps enabling Android Auto Backup should exclude `dev.rune.credentials.v1.xml` because Keystore keys do not transfer across devices; unrecoverable or tampered blobs surface cleanly as `CredentialError::Failed`.
+  - `RuneMediaPlayer` / `RuneHlsEngine`: AndroidX-free hardware video and audio playback via `MediaExtractor` + `MediaCodec` + `ImageReader` + `AudioTrack` for progressive files/streams, with automatic routing to Android's framework `MediaPlayer` (`NuPlayer`) + `ImageReader` on an owned `HandlerThread` for HLS playlists (`.m3u8` fast path plus bounded HTTP manifest sniffing on `MediaExtractor` `IOException`, supporting live streams, ABR resolution changes, metadata probing, and still-frame decoding without Gradle or Media3/AndroidX AARs).
 - **Document picker (`Tx::pick_file`, `Tx::pick_files`, `Tx::pick_save_file`)**:
   - Handle-based dialogs launch `ACTION_OPEN_DOCUMENT` (single or multi-select with filter extensions mapped to MIME types) or `ACTION_CREATE_DOCUMENT` (with the suggested file name).
   - Picked `content://` URIs are wrapped in `FileHandle::from_provider` backed by `ContentResolver.openFileDescriptor(..).detachFd()`, streaming directly through `std::fs::File` without copying into app cache.
@@ -109,7 +110,7 @@ debug = "line-tables-only"
 debug = false
 ```
 
-That drops DWARF from dependencies (`rune`, `wgpu`, `parley`, …) to shrink `target/` and speed up linking while keeping app-crate `file:line` tables for host symbolication (and `core::panic::Location` panic file/line strings, `.symtab` function names, `debug_assert!`, and logcat remain intact).
+That drops DWARF from dependencies (`rune`, `wgpu`, `harfrust`, …) to shrink `target/` and speed up linking while keeping app-crate `file:line` tables for host symbolication (and `core::panic::Location` panic file/line strings, `.symtab` function names, `debug_assert!`, and logcat remain intact).
 
 #### Opt-in compact packaging flags
 

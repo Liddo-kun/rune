@@ -58,10 +58,10 @@ impl TextScanFlags {
 /// scripts) fills `scratch.lang_overrides` in place without per-call heap allocations.
 pub(super) fn resolve_paragraph_languages(
     text: &str,
-    chosen: Option<parley::fontique::Language>,
+    chosen: Option<crate::fonts::locale::Language>,
     scan: TextScanFlags,
     scratch: &mut ShapeScratch,
-) -> Option<parley::fontique::Language> {
+) -> Option<crate::fonts::locale::Language> {
     if !scan.may_have_cjk_lang {
         return chosen;
     }
@@ -230,24 +230,33 @@ impl TextSystem {
             let h_px = scale_dim(ib.slot.height());
             let (vertical_align, baseline) = match ib.slot.alignment() {
                 InlineAlign::Baseline => (
-                    parley::VerticalAlign::BASELINE,
+                    crate::engine::VerticalAlign::BASELINE,
                     ib.slot.baseline_offset().map(scale_dim),
                 ),
                 InlineAlign::TextCenter => {
                     let (asc, desc) = center_extents;
                     let font_px = style.size * scale;
                     (
-                        parley::VerticalAlign::BASELINE,
+                        crate::engine::VerticalAlign::BASELINE,
                         Some(((h_px + (asc - desc) * font_px) * 0.5).round()),
                     )
                 }
-                InlineAlign::Middle => (parley::VerticalAlign::MIDDLE, None),
-                InlineAlign::TextTop => (parley::VerticalAlign::TEXT_TOP, None),
-                InlineAlign::TextBottom => (parley::VerticalAlign::TEXT_BOTTOM, None),
+                InlineAlign::Middle => (crate::engine::VerticalAlign::MIDDLE, None),
+                InlineAlign::TextTop => (crate::engine::VerticalAlign::TEXT_TOP, None),
+                InlineAlign::TextBottom => (crate::engine::VerticalAlign::TEXT_BOTTOM, None),
             };
-            scratch
-                .placed_boxes
-                .push((i, at, w_px, h_px, vertical_align, baseline));
+            scratch.placed_boxes.push(crate::engine::InlineBox {
+                id: crate::INLINE_BOX | (i as u64),
+                kind: crate::engine::InlineBoxKind::InFlow,
+                index: at,
+                width: w_px,
+                height: h_px,
+                baseline,
+                vertical_align,
+                keep_with_prev: ib.slot.keeps_with_prev(),
+                keep_with_next: ib.slot.keeps_with_next(),
+                transparent_break: ib.slot.width() == 0.0,
+            });
         }
         if spans
             .iter()

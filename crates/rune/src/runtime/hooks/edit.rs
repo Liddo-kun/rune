@@ -40,7 +40,7 @@ pub(crate) struct EditHooks {
     pub(in crate::runtime) with_focused_state_dyn: fn(
         &mut RuntimeCore,
         &mut dyn AppDriver,
-        &mut dyn FnMut(crate::states::States<'_>, &EditFn, &mut Tx) -> EditOutcome,
+        &mut dyn FnMut(crate::states::States<'_>, &EditFn, &mut Tx) -> (EditOutcome, crate::InputCause),
         bool,
         &mut Tx,
     ) -> bool,
@@ -302,6 +302,7 @@ fn extract_html_pills_impl(html: &str) -> Vec<(std::ops::Range<usize>, String)> 
 #[cold]
 #[inline(never)]
 fn register_edit_cold() {
+    rune_render::layers::register_layer_effects();
     register_selection();
     crate::clipboard::register_clipboard();
     crate::popup_menu::register_popup_menu();

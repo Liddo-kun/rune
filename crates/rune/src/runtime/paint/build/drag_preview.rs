@@ -319,7 +319,7 @@ impl RuntimeCore {
             text_layout::compute_layout_with_trailing(&mut taffy, root_id, solve_room, &nodes, &tables, &mut self.text, scale, &trailing);
         }
         for _ in 0..3 {
-            if !inline::measure_auto_line_widgets_mut(&mut taffy, &mut nodes, &tables, &mut self.text, scale, &trailing) { break; }
+            if !inline::measure_auto_line_widgets_mut(&mut taffy, &mut nodes, &tables, &mut self.text, scale, &trailing, None) { break; }
             text_layout::compute_layout_with_trailing(&mut taffy, root_id, solve_room, &nodes, &tables, &mut self.text, scale, &trailing);
         }
 
@@ -501,6 +501,8 @@ impl RuntimeCore {
 
     /// Paints the active in-app drag preview above the entire tree at the current pointer
     /// position, without registering hits or touching `PaintKeep`.
+    #[cold]
+    #[inline(never)]
     pub(super) fn paint_app_drag_preview(&mut self) {
         let Some(active) = crate::app_drag::peek_global() else { self.pointer.app_drag.preview.clear_drawn(); return; };
         let Some((px, py)) = self.app_drag_window_pointer() else { self.pointer.app_drag.preview.clear_drawn(); return; };
@@ -699,7 +701,7 @@ impl RuntimeCore {
             let (w, h) = ((r[2] - r[0]).max(0.0), (r[3] - r[1]).max(0.0));
 
             let turn_pivot = pose::turn_pivot(None, n.vis.origin, rect_pt, centre_to, s);
-            let own_turn = resolve_own_turn(p.transform.rotate, own_rotate_x, own_rotate_y, &n.vis, turn_pivot, sc * s);
+            let own_turn = resolve_own_turn(p.transform.rotate, own_rotate_x, own_rotate_y, &n.vis, None, turn_pivot, sc * s);
             let (node_turn, turn_index) = if pmod.turn == 0 && own_turn.is_none() {
                 (None, 0)
             } else {

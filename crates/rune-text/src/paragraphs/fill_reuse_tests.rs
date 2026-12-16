@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use parley::layout::Affinity;
+use crate::Affinity;
 
 use super::*;
 
@@ -59,7 +59,7 @@ fn assert_full_parity(actual: &ParagraphLayout, expected: &ParagraphLayout, samp
     assert_eq!(actual.height.to_bits(), expected.height.to_bits(), "{label}: height");
     assert_eq!(actual.width.to_bits(), expected.width.to_bits(), "{label}: width");
     assert_eq!(actual.full_width.to_bits(), expected.full_width.to_bits(), "{label}: full_width");
-    for (i, (a, b)) in actual.paragraphs.iter().zip(expected.paragraphs.iter()).enumerate() {
+    for (i, (a, b)) in actual.resolved_paragraphs().zip(expected.resolved_paragraphs()).enumerate() {
         assert_eq!((a.start, a.end), (b.start, b.end), "{label}: para {i} range");
         assert_eq!(a.y.to_bits(), b.y.to_bits(), "{label}: para {i} y");
         assert_eq!(a.y_frac.to_bits(), b.y_frac.to_bits(), "{label}: para {i} y_frac");
@@ -251,7 +251,7 @@ fn filled_repeated_lines_match_cold_non_deferred_parity_and_isolate_snapshots() 
     ts_fb.set_glyph_inks(Color::WHITE, &[]);
     let mut quads = Vec::new();
     ts_fb.glyphs_in_band_cached(&pl_part.paragraphs[4].layout, [0.0, 0.0], 1.0, false, f32::NEG_INFINITY..f32::INFINITY, &mut quads);
-    assert_eq!(ts_fb.glyph_cache.len(), 1);
+    assert!(pl_part.paragraphs[4].layout.has_inline_mask_stamp());
     let mut prepended: Vec<String> = (0..10).map(|i| format!("inserted banner {i}")).collect();
     let mut fb_lines = lines.clone();
     fb_lines[4] = "INFO superseded first shared row".to_owned();
@@ -263,11 +263,11 @@ fn filled_repeated_lines_match_cold_non_deferred_parity_and_isolate_snapshots() 
         1.0,
         Some(640.0),
         Alignment::Start,
-        Some(&TextLayout::Paragraphs(pl_part)),
+        Some(&TextLayout::Paragraphs(pl_part.clone())),
     ));
     assert!(rebuilt.waiting());
     assert_eq!(rebuilt.cache_cost_fast(), rebuilt.cache_cost_parts_uncounted().0, "fallback rebuild cost_stats parity");
-    assert_eq!(ts_fb.glyph_cache.len(), 1, "retire_superseded must not evict glyph quads of surviving shared siblings");
+    assert!(pl_part.paragraphs[4].layout.has_inline_mask_stamp(), "surviving shared siblings keep inline glyph masks");
 }
 
 #[test]
@@ -490,7 +490,7 @@ fn assert_lines_and_selection_parity(
     sel_ranges: &[(usize, usize)],
     label: &str,
 ) {
-    for (i, (a, b)) in actual.paragraphs.iter().zip(expected.paragraphs.iter()).enumerate() {
+    for (i, (a, b)) in actual.resolved_paragraphs().zip(expected.resolved_paragraphs()).enumerate() {
         let la: Vec<_> = a.layout.lines().map(|l| l.text_range()).collect();
         let lb: Vec<_> = b.layout.lines().map(|l| l.text_range()).collect();
         assert_eq!(la, lb, "{label}: para {i} line ranges");

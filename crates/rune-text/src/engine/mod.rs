@@ -23,7 +23,7 @@ pub mod unicode;
 pub mod views;
 
 #[cfg(test)]
-mod parity_tests;
+mod tests;
 
 use std::ops::Deref;
 use std::rc::Rc;
@@ -32,7 +32,10 @@ use std::sync::Arc;
 use crate::fonts::collection::{FamilyId, FontCollection};
 
 pub use analyze::{Analysis, Analyzer, LineBreakConfig, LineBreakStrictness, WordBreakMode};
-pub use breaker::{BreakParams, BrokenParagraph, LineConstraint, TotalFitConfig};
+pub use breaker::{
+    BreakParams, BrokenGlyph, BrokenParagraph, BrokenRunMeta, LineConstraint, MaskEpochStamp,
+    PackedMask, TotalFitConfig,
+};
 pub use rune_core::Affinity;
 pub use views::{
     ClusterView, GlyphRunView, InlineBoxView, LineMetrics, LineView, PositionedItem, RunView,
@@ -332,7 +335,13 @@ pub struct InlineBox {
     pub baseline: Option<f32>,
     pub kind: InlineBoxKind,
     pub vertical_align: VerticalAlign,
+    pub keep_with_prev: bool,
+    pub keep_with_next: bool,
+    pub transparent_break: bool,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<InlineBox>() == 48);
 
 impl InlineBox {
     #[inline]
@@ -348,7 +357,19 @@ impl InlineBox {
                 alignment: AlignmentBaseline::Baseline,
                 shift: BaselineShift::Zero,
             },
+            keep_with_prev: false,
+            keep_with_next: false,
+            transparent_break: false,
         }
+    }
+
+    /// True when this box is a zero-width, break-transparent in-flow box (with or without
+    /// keep-with flags), so it never splits shaping segments and is placed against unbroken runs.
+    #[inline]
+    pub(crate) const fn is_transparent_overlay(self) -> bool {
+        matches!(self.kind, InlineBoxKind::InFlow)
+            && self.transparent_break
+            && self.width == 0.0
     }
 }
 
@@ -443,11 +464,90 @@ pub struct EngineScratch {
     pub shaper: Shaper,
     pub span_scratch: spans::SpanScratch,
     pub breaker_scratch: breaker::BreakerScratch,
+    shape_passes: usize,
 }
 
 impl EngineScratch {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Total number of Stage-1 shaping passes executed on this scratch instance.
+    #[doc(hidden)]
+    #[inline]
+    pub const fn shape_passes(&self) -> usize {
+        self.shape_passes
+    }
+
+    /// Runs Stage-1 text analysis into [`Self::analysis`] so repeated shaping passes over the same
+    /// `text` can reuse bidi, grapheme, word, and line-break boundaries without re-analyzing.
+    pub fn analyze_paragraph(
+        &mut self,
+        text: &str,
+        no_wrap_ranges: &[(usize, usize)],
+        base_direction: BaseDirection,
+        mode: AnalysisMode,
+        line_break: LineBreakConfig,
+    ) {
+        self.analyzer.analyze(
+            text,
+            base_direction,
+            mode,
+            line_break,
+            no_wrap_ranges,
+            &mut self.analysis,
+        );
+    }
+
+    /// Shapes `text` into an immutable [`Arc<ShapedParagraph>`] reusing [`Self::analysis`] from a
+    /// prior [`Self::analyze_paragraph`] call for the same `text`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_analyzed_paragraph(
+        &mut self,
+        text: &str,
+        default_span: &SpanInput<'_>,
+        override_spans: &[SpanInput<'_>],
+        inline_boxes: &[InlineBox],
+        quantize: bool,
+        collection: &FontCollection,
+    ) -> Arc<ShapedParagraph> {
+        self.shape_passes = self.shape_passes.saturating_add(1);
+        debug_assert_eq!(
+            self.analysis.analyzed_text_len(),
+            Some(text.len()),
+            "shape_analyzed_paragraph requires analyze_paragraph for the same text",
+        );
+        let flattened = spans::flatten_spans(
+            text,
+            default_span,
+            override_spans,
+            &mut self.span_scratch,
+        );
+        debug_assert!(
+            flattened.char_style_indices.is_empty()
+                || self.analysis.char_info().len() == flattened.char_style_indices.len(),
+            "analysis char count must match flattened text char count",
+        );
+        let mut builder = shaped::ShapedParagraphBuilder::new(
+            text.len() as u32,
+            self.analysis.paragraph_level(),
+            quantize,
+        );
+        if !self.analysis.para_byte_levels.is_empty() {
+            builder.para_base_levels = self.analysis.para_byte_levels.clone();
+        }
+        if !text.is_empty() {
+            self.shaper.shape_into(
+                text,
+                &self.analysis,
+                &flattened,
+                inline_boxes,
+                collection,
+                &mut builder,
+            );
+        }
+        spans::finalize_span_metrics(&flattened, collection, &mut builder, quantize);
+        builder.finish(inline_boxes)
     }
 
     /// Runs Stage 1: analyze + flatten spans + shape into an immutable [`Arc<ShapedParagraph>`].
@@ -465,58 +565,15 @@ impl EngineScratch {
         quantize: bool,
         collection: &FontCollection,
     ) -> Arc<ShapedParagraph> {
-        self.analyzer.analyze(
-            text,
-            base_direction,
-            mode,
-            line_break,
-            no_wrap_ranges,
-            &mut self.analysis,
-        );
-        let flattened = spans::flatten_spans(
+        self.analyze_paragraph(text, no_wrap_ranges, base_direction, mode, line_break);
+        self.shape_analyzed_paragraph(
             text,
             default_span,
             override_spans,
-            &mut self.span_scratch,
-        );
-        let mut builder = shaped::ShapedParagraphBuilder::new(
-            text.len() as u32,
-            self.analysis.paragraph_level(),
+            inline_boxes,
             quantize,
-        );
-        if !self.analysis.para_levels.is_empty() {
-            // Convert per-paragraph char starts to byte offsets for O(log P) lookup in Stage 2.
-            let mut char_to_byte = Vec::with_capacity(self.analysis.para_levels.len());
-            let mut cur_ci = 0_usize;
-            let mut iter = text.char_indices();
-            for &(target_ci, lvl) in &self.analysis.para_levels {
-                let mut byte_pos = text.len();
-                while cur_ci <= target_ci as usize {
-                    if let Some((bi, _)) = iter.next() {
-                        if cur_ci == target_ci as usize {
-                            byte_pos = bi;
-                        }
-                        cur_ci += 1;
-                    } else {
-                        break;
-                    }
-                }
-                char_to_byte.push((byte_pos as u32, lvl));
-            }
-            builder.para_base_levels = char_to_byte;
-        }
-        if !text.is_empty() {
-            self.shaper.shape_into(
-                text,
-                &self.analysis,
-                &flattened,
-                inline_boxes,
-                collection,
-                &mut builder,
-            );
-        }
-        spans::finalize_span_metrics(&flattened, collection, &mut builder, quantize);
-        builder.finish(inline_boxes)
+            collection,
+        )
     }
 
     /// Runs Stage 2: break `shaped` into lines without cloning run/cluster/glyph arrays.
@@ -551,6 +608,14 @@ impl EngineScratch {
         target.rebreak_into_with(shaped, params, &mut self.breaker_scratch, constraint_for);
     }
 
+    /// Enables or disables reusable ASCII edit headroom and segmented dirty-span retention
+    /// (disabled for throwaway `Keep::Secret` scratch so secret paragraphs retain `0 B` extra).
+    #[inline]
+    pub(crate) fn set_ascii_edit_reuse_enabled(&mut self, enabled: bool) {
+        self.analyzer.set_edit_headroom_enabled(enabled);
+        self.shaper.set_ascii_segment_reuse_enabled(enabled);
+    }
+
     /// Releases cached shaper plans/tables and trims scratch buffers during idle rest.
     pub fn clear_caches(&mut self) {
         self.shaper.clear_caches();
@@ -558,6 +623,7 @@ impl EngineScratch {
         self.analysis.info.shrink_to(0);
         self.analysis.levels.shrink_to(0);
         self.analysis.para_levels.shrink_to(0);
+        self.analysis.para_byte_levels.shrink_to(0);
         self.breaker_scratch.clear_and_shrink();
     }
 }
