@@ -217,7 +217,9 @@ impl TextSystem {
             if let Some(refreshed) = self.try_refresh_cached_hit_across_fallback(key, &mut prev, spec, effective_proof, input, scale, max_width, align, trimmed_ll, whole, g) {
                 return TextLayout::Paragraphs(refreshed);
             }
-            let _ = self.paragraphs.remove(&key);
+            if let Some(old) = self.paragraphs.remove(&key) {
+                self.retire_paragraph_layout(old.value);
+            }
         }
         let same_ll = |p: &ParagraphLayout| crate::layout::indent::same_line_layouts(&p.line_layouts, trimmed_ll);
         let same_params = |p: &ParagraphLayout| {
@@ -283,11 +285,17 @@ impl TextSystem {
         let (mut raw_built, was_promoted) = self.lay_out_paragraphs(spec, effective_proof, input, scale, max_width, align, (whole, key), prev, take_prev, prev_poisoned, other.as_deref());
         let cost = raw_built.resolve_and_seed_cache_cost();
         let built = Rc::new(raw_built);
-        if let Some(old_last) = self.last_paragraphs.replace(built.clone())
-            && let Ok(old_pl) = Rc::try_unwrap(old_last)
-            && let Ok(v) = Rc::try_unwrap(old_pl.paragraphs)
-        {
-            types::recycle_paragraph_vec(v);
+        if let Some(old_last) = self.last_paragraphs.replace(built.clone()) {
+            if Rc::strong_count(&old_last) == 1
+                && Rc::strong_count(&old_last.paragraphs) == 1
+                && old_last.shaped_record_hint() > crate::layout::cache::RETIRE_SYNC_SHAPED_CAP
+            {
+                self.retire_paragraph_layout(old_last);
+            } else if let Ok(old_pl) = Rc::try_unwrap(old_last)
+                && let Ok(v) = Rc::try_unwrap(old_pl.paragraphs)
+            {
+                types::recycle_paragraph_vec(v);
+            }
         }
         if let Some(k) = built.keyed.as_ref() {
             k.cost_units.set(cost.min(u32::MAX as usize) as u32);
@@ -617,7 +625,8 @@ impl TextSystem {
                     let span_styles: Vec<SpanStyle> = span_styles_in(spec.span_styles, a, b, &isolates).collect();
                     let para_dir = if spec.is_byte_order() { TextDir::ByteOrder } else { TextDir::Fixed(flow) };
                     let para_in = TextInput { shape_key: Some(key), blocks, code_block: para_code, text_indent: para_indent, hanging_indent: spec.hanging_indent, line_layouts: para_ll, pills: &pills, span_boxes: &span_boxes, no_wrap_ranges: &no_wrap_ranges, span_styles: &span_styles, element_features: spec.element_features, mono_tab_columns: spec.mono_tab_columns, line_height_mode: spec.line_height_mode, wrap_anywhere: spec.wrap_anywhere, pretty, dir: para_dir, ..TextInput::plain(&text, &spans, style) };
-                    let l = ts.layout_input(&para_in, scale, max_width, align, Keep::Owned);
+                    let prev_hint = if old_len == n && before + 1 + after == n && k == before { source.old_slice().get(k).filter(|p| p.is_shaped()).map(|p| &*p.layout) } else { None };
+                    let l = ts.layout_input_with_prev(&para_in, scale, max_width, align, Keep::Owned, prev_hint);
                     let (h, w) = (if a == b { l.height().max(line) } else { l.height() }, [l.width(), l.full_width()]);
                     if blank_eligible && l.len() <= 1 { shared_blank = Some((l.clone(), h, w)); }
                     (l, h, w)

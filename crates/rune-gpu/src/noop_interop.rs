@@ -10,7 +10,7 @@
 mod vulkan_stubs {
     use std::time::Duration;
 
-    use ash::vk;
+    use crate::vulkan::vk_ffi as vk;
 
     use crate::noop::command::NoopCommandEncoder;
     use crate::noop::{NoopAdapter, NoopDevice, NoopInstance, NoopQueue, NoopSurface};
@@ -31,9 +31,9 @@ mod vulkan_stubs {
     }
 
     impl NoopDevice {
-        #[must_use] pub const fn try_raw_vk_instance(&self) -> Option<&ash::Instance> { None }
+        #[must_use] pub const fn try_raw_vk_instance(&self) -> Option<&vk::Instance> { None }
         #[must_use] pub const fn try_raw_physical_device(&self) -> Option<vk::PhysicalDevice> { None }
-        #[must_use] pub const fn try_raw_vk_device(&self) -> Option<&ash::Device> { None }
+        #[must_use] pub const fn try_raw_vk_device(&self) -> Option<&vk::Device> { None }
         #[must_use] pub const fn try_graphics_queue_family(&self) -> Option<u32> { None }
         #[must_use] pub const fn instance_api_version(&self) -> u32 { 0 }
         #[must_use] pub const fn has_queue_family_foreign(&self) -> bool { false }
@@ -83,7 +83,7 @@ mod vulkan_stubs {
         /// No-op stub; never invokes `f` because no Vulkan command buffer exists.
         pub unsafe fn with_raw_vk_cmd<R>(
             &mut self,
-            _f: impl FnOnce(&ash::Device, vk::CommandBuffer) -> R,
+            _f: impl FnOnce(&vk::Device, vk::CommandBuffer) -> R,
         ) -> Option<R> {
             None
         }
@@ -98,12 +98,10 @@ mod vulkan_stubs {
 
 #[cfg(target_os = "windows")]
 mod dx12_stubs {
-    use windows::Win32::Foundation::{HANDLE, LUID, RECT};
-    use windows::Win32::Graphics::Direct3D12::{
-        D3D12_RESOURCE_STATES, ID3D12Device, ID3D12Fence, ID3D12Resource,
-    };
-    use windows::Win32::Graphics::Dxgi::{
-        DXGI_FRAME_STATISTICS, IDXGIAdapter1, IDXGIFactory4, IDXGISwapChain3,
+    use windows_sys::Win32::Foundation::{HANDLE, LUID, RECT};
+    use crate::win_com::{
+        D3D12_RESOURCE_STATES, DXGI_FRAME_STATISTICS, ID3D12Device, ID3D12Fence, ID3D12Resource,
+        IDXGIAdapter1, IDXGIFactory4, IDXGISwapChain3,
     };
 
     use crate::noop::resources::{NoopShaderModule, NoopTexture};

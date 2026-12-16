@@ -3,11 +3,11 @@ name = "rune"
 version = "0.0.1"
 edition.workspace = true
 license.workspace = true
-description = "GPU-rendered Rust UI framework (wgpu, winit) with keyed element trees, Taffy layout, analytic springs, and headless tooling."
+description = "GPU-rendered Rust UI framework with keyed element trees, Taffy layout, analytic springs, and headless tooling."
 autotests = false
 
 [features]
-default = ["accessibility", "bmp", "cpu-boot", "dbus", "devtools", "embedded-fonts", "gif", "gles", "hunspell", "icc", "ico", "jpeg", "json", "jspi", "macos-media", "macos-standard-menus", "media", "metal-backend", "metal-ray-query", "metal-wgsl-compiler", "pdf-preview", "png", "svg", "svg-raster", "wayland-csd-frame", "wayland-csd-title", "web-browser", "web-video", "webp", "wgpu-metal-fallback", "windows-media", "x11", "rune-core/default", "rune-edit/default", "rune-gpu/default", "rune-image/default", "rune-media?/default", "rune-render/default", "rune-text/default", "rune-transfer/default"]
+default = ["accessibility", "bmp", "cpu-boot", "dbus", "devtools", "embedded-fonts", "gif", "hunspell", "icc", "ico", "jpeg", "json", "jspi", "macos-media", "macos-standard-menus", "media", "metal-backend", "metal-wgsl-compiler", "pdf-preview", "png", "svg", "svg-raster", "wayland-csd-frame", "wayland-csd-title", "web-browser", "web-video", "webp", "windows-media", "x11", "rune-core/default", "rune-edit/default", "rune-gpu/default", "rune-image/default", "rune-media?/default", "rune-render/default", "rune-text/default", "rune-transfer/default"]
 # JSON serialization and parsing in `rune`, `rune-core`, `rune-edit`, and `rune-image`
 # (`prefs::Prefs`, `Theme::from_json` / `Theme::from_value`, `Tracked<T>` serde impls,
 # Bodymovin/dotLottie JSON parsing, `TextEdit::history_json` / `restore_history_json`, and
@@ -41,8 +41,8 @@ embedded-mono = ["rune-text/embedded-mono"]
 # `default-features = false`), `start_runners` is a no-op, `can_wait` returns `false`, `wait`
 # returns `None`, and task work runs in 8 ms timer slices. No effect on native targets.
 jspi = ["rune-core/jspi"]
-# Fall back to WebGL2 on wasm32 when WebGPU is unavailable.
-webgl = ["rune-gpu/webgl", "rune-render/webgl"]
+# Deprecated no-op alias (wasm32 runs directly on WebGPU).
+webgl = []
 # Agent tooling in release builds: `--snap`, `--tree`, `--script`, `--trace`, `--strip`, `--video`,
 # `--html`, `--desktop`, `--native --trace` and the other dev flags `run` takes from the command line
 # (README, "Agent tooling"), plus auto-enabling interaction timing from a loopback
@@ -74,9 +74,9 @@ segmenter-dictionaries = ["rune-text/segmenter-dictionaries"]
 frame-profile = ["tooling", "rune-render/frame-profile"]
 # A measuring build's heap dumps (procwatch's `alloc-sites`) also list the GPU device's allocations.
 alloc-sites = ["procwatch/alloc-sites", "rune-gpu/test-gpu-counters", "rune-render/alloc-sites"]
-# Native Open, Save and folder dialogs: rfd / AppKit NSOpenPanel on macOS, Win32 IFileDialog on Windows, the XDG desktop portal over zbus on Linux.
-native-file-dialog = ["dep:rfd", "dbus"]
-hot = ["dep:subsecond", "dep:dioxus-devtools", "devtools"]
+# Native Open, Save and folder dialogs: AppKit NSOpenPanel/NSSavePanel on macOS, Win32 IFileDialog on Windows, the XDG desktop portal over zbus on Linux.
+native-file-dialog = ["dbus"]
+hot = ["dep:subsecond", "devtools"]
 # macOS: let an overlay set its element's cursor while its app isn't frontmost. macOS ignores
 # `[NSCursor set]` from a background app; this sets WindowServer's private per-connection
 # `SetsCursorInBackground` property, looked up at run time. Private API: App Store review may
@@ -169,7 +169,7 @@ web-video = ["media", "rune-media?/web-video"]
 # `write_png` keep working via the dependency-free stored-block PNG writer, browser `wasm32`
 # decodes PNG/ICNS through `createImageBitmap`, and native PNG decode paths return unsupported.
 png = ["rune-image/png", "rune-text/png", "rune-transfer/png", "dep:png"]
-# Native JPEG decoding (`image/jpeg`, `jpeg-decoder`). Off on native targets, JPEG bytes resolve
+# Native JPEG decoding (`zune-jpeg`). Off on native targets, JPEG bytes resolve
 # to `Image::error` naming `jpeg`. No effect on web, where the browser decodes JPEG.
 jpeg = ["rune-image/jpeg"]
 # Opt-in pure-Rust baseline JFIF/JPEG (`SOF0`, 4:4:4) encoding of in-memory RGB8 pixels
@@ -190,10 +190,9 @@ bmp = ["rune-image/bmp"]
 # Native ICO/CUR decoding (`image/ico`). Off on native targets, ICO/CUR bytes resolve to
 # `Image::error` naming `ico`. No effect on web, where the browser decodes ICO/CUR.
 ico = ["rune-image/ico"]
-# Embedded RGB ICC colour-profile classification and conversion to sRGB via `moxcms`. Pure-Rust
-# PNG3 `cICP` and HEIF `nclx` gamut tagging stay enabled even when `icc` is off; disabling `icc`
-# skips `rune-image`'s own ICC transforms and drops `moxcms`/`pxfm` from the dependency graph
-# completely (unless opt-in `jxl` or `exr` is enabled).
+# Embedded RGB/Gray ICC v2/v4 colour-profile classification and conversion to sRGB via Rune's
+# first-party pure-Rust ICC engine (zero external CMS dependencies). Pure-Rust PNG3 `cICP` and
+# HEIF `nclx` gamut tagging stay enabled even when `icc` is off.
 icc = ["rune-image/icc"]
 # macOS: bounded off-UI-thread PDF page rasterization (`PdfPreview`) backed by system CoreGraphics
 # (`CGPDFDocument` / `CGBitmapContext`). Off or on non-macOS targets, `PdfPreview` returns
@@ -219,7 +218,7 @@ avif = ["rune-image/avif"]
 # `Image::error`. No effect on web, where the browser decodes JPEG XL.
 jxl = ["rune-image/jxl"]
 # OpenEXR stills (`ImageCache::load`, `file`, and `file_scaled_with_limits` on `.exr` bytes),
-# decoded natively via `image/exr` (pure Rust, single-threaded with `rayon` off) with linear-to-
+# decoded natively via direct `exr` (pure Rust, single-threaded with `rayon` off) with linear-to-
 # sRGB encoding and per-load `ImageLimits` budgets. Off, EXR bytes resolve to `Image::error` and
 # no `exr` crate is linked. No effect on web.
 exr = ["rune-image/exr"]
@@ -237,7 +236,7 @@ speech = ["dep:rune-speech"]
 # `rune::split::{SplitError, SplitLoader, hook, loader}` stays available without this feature.
 split = ["dep:rune-split-macro"]
 # Linux and web (`wasm32`): spell check text fields (`El::spellcheck`) against Hunspell
-# dictionaries via `spellbook` (MPL-2.0) and `unicode-segmentation` (installed system dictionaries
+# dictionaries via `spellbook` (MPL-2.0) and `icu_properties` (installed system dictionaries
 # on Linux, fetched `spell/<tag>.aff`/`.dic` files on web). Off (for example with
 # `default-features = false` or a permissive-only licence policy), `spellbook` and the web
 # dictionary loader are not compiled and `El::spellcheck` falls back to a no-op on Linux and web.
@@ -267,31 +266,16 @@ dbus = ["dep:async-channel", "dep:async-executor", "dep:async-io", "dep:futures-
 # through Wayland's data-control protocol (`ext_data_control_v1` / `zwlr_data_control_v1`: text, HTML, files and PNG images).
 # No effect on other platforms.
 x11 = ["rune-window/x11", "dep:x11rb", "rune-transfer/x11"]
-# macOS and iOS: Rune's native Metal backend (research/34). Mac apps draw with it by default; an
-# app opts out with `App::gpu_backend(GpuBackend::Wgpu)`, or a launch with `RUNE_GPU_BACKEND=wgpu`,
-# and an app built with `default-features = false` draws with wgpu unless it adds this feature.
-# iOS apps keep wgpu unless they choose `GpuBackend::Metal`. It plugs in through wgpu's `custom`
-# backend, which Rune turns on for Apple targets alone. No effect on other platforms: its crates
-# are Apple-only dependencies.
-# Linux: fall back to OpenGL/GLES when no hardware Vulkan adapter is available, and honor
-# `RUNE_GPU_BACKEND=gl`/`gles`. Off (for example with `default-features = false`), Vulkan-only
-# Linux builds omit `wgpu-hal/gles`, `glow`, `khronos-egl`, and `naga/glsl-out`. No effect on
-# other platforms (Windows never compiles GLES; Android keeps GLES unconditionally).
-gles = ["rune-gpu/gles", "rune-render/gles"]
+# macOS and iOS: Rune's direct native Metal backend (no wgpu dependency).
 metal-backend = ["rune-gpu/metal-backend", "rune-media?/metal-backend", "rune-render/metal-backend"]
-# macOS and iOS: runtime WGSL->MSL translation and derived pipeline layouts via `naga` for
-# custom shaders (`ElementShader`, custom `Compositor` WGSL, or unprecompiled shaders) on
-# Rune's native Metal backend. Enabled by `default` and implied by `wgpu-metal-fallback`.
-# Off (with `metal-backend` on), Apple builds omit `naga/msl-out` and `wgpu-naga-bridge` from
-# `rune-gpu` and serve all 46 built-in shaders from precompiled `.metallib` archives so Thin LTO
-# strips `naga` from native-Metal-only binaries.
-metal-ray-query = ["rune-gpu/metal-ray-query"]
+# macOS and iOS: runtime WGSL->MSL translation via `rune_gpu::wgsl` for custom shaders.
+# Off (with `metal-backend` on), Apple builds serve built-in shaders from precompiled `.metallib` archives.
 metal-wgsl-compiler = ["rune-gpu/metal-wgsl-compiler", "rune-render/metal-wgsl-compiler"]
-# macOS and iOS: compile `wgpu/metal` (`wgpu-hal/metal`), its wgpu-only precompiled metallibs,
-# and `wgpu::Instance::new` fallback alongside `metal-backend`. Off (with `metal-backend` on),
-# Apple builds omit `wgpu-hal/metal` and duplicate wgpu metallibs and construct only Rune's native
-# `Dispatch*::Custom` Metal backend so Thin LTO strips `wgpu-core` and `wgpu-hal`.
-wgpu-metal-fallback = ["metal-wgsl-compiler", "rune-gpu/wgpu-metal-fallback", "rune-media?/wgpu-metal-fallback", "rune-render/wgpu-metal-fallback"]
+# Deprecated no-op compatibility aliases kept so existing manifests and CI commands continue to build
+# cleanly after retiring `wgpu`, `wgpu-hal`, and `naga`.
+gles = []
+metal-ray-query = []
+wgpu-metal-fallback = []
 # Every window and overlay exposes its elements to the OS accessibility API through `rune-a11y`:
 # UI Automation on Windows, NSAccessibility on macOS, AT-SPI on Linux, AccessibilityNodeProvider
 # on Android, and UIAccessibility on iOS (README, "Accessibility"). Nothing is built until an
@@ -305,7 +289,7 @@ baseline-taffy = ["rune-taffy/baseline-taffy"]
 test-support = []
 # Live GPU resource counters (`Device::get_internal_counters`) for upload tests and `upload_bench`.
 test-gpu-counters = ["rune-gpu/test-gpu-counters", "rune-render/test-gpu-counters"]
-# GPU-free wgpu noop backend for Linux surface-failure and device-loss tests.
+# GPU-free noop backend for Linux surface-failure and device-loss tests.
 test-gpu-noop = ["rune-gpu/test-gpu-noop", "rune-render/test-gpu-noop"]
 # The CoreText pixel comparison harness (`text::pixel_compare`) and its
 # `--example coretext_compare`: a development tool, off in every app build.
@@ -316,7 +300,6 @@ text-compare = ["png", "json"]
 rune-a11y = { workspace = true }
 procwatch = { workspace = true }
 subsecond = { version = "=0.7.10", optional = true }
-dioxus-devtools = { version = "=0.7.10", optional = true }
 rune-core = { workspace = true }
 rune-edit = { workspace = true }
 rune-gpu = { workspace = true }
@@ -370,7 +353,6 @@ objc2-foundation = { workspace = true, features = ["std", "block2", "NSArray", "
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rune-window = { workspace = true, features = ["macos"] }
-rfd = { version = "0.17", optional = true, default-features = false }
 # Names for the interaction watchdog's stack samples (`tooling::interaction::stack`), gated behind `devtools`.
 rustc-demangle = { version = "0.1", optional = true }
 objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSAttributedString", "NSCoder", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSKeyedArchiver", "NSNotification", "NSOperation", "block2", "NSObject", "NSRange", "NSValue", "NSProcessInfo", "NSString", "NSThread", "NSURL", "NSUserDefaults", "objc2-core-foundation"] }
@@ -404,10 +386,6 @@ windows-core = { workspace = true }
 windows-registry = "0.6"
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Shell", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
-[target.'cfg(target_os = "android")'.dependencies]
-# Raw JNI and Android NDK bindings for `platform::android`.
-jni-sys = "0.3"
-ndk-sys = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-channel = { version = "2", optional = true }
@@ -418,28 +396,26 @@ libc = { workspace = true }
 zbus = { version = "5.19", default-features = false, features = ["async-io"], optional = true }
 
 [dev-dependencies]
-# Binary16 assertions in unit tests (production f16 helpers live in `rune-paint`).
-half = { workspace = true }
 # The HLSL wgpu generates, for the precompiled uber shader (`render/dxbc_tests.rs`).
 log = "0.4"
 # WGSL validation in mask/motion-blur/transform unit tests.
 rune-render = { workspace = true, features = ["test-hooks"] }
 serde_json = { workspace = true }
-# Experimental skrifa/zeno oracle in `examples/text_quality.rs`.
+# Experimental skrifa + rune-svg oracle in `examples/text_quality.rs`.
+rune-svg = { workspace = true }
 skrifa = { workspace = true }
 # Differential UAX #29 grapheme oracle in `line_clamp_tests.rs` and `truncate_tests.rs`.
 unicode-segmentation = { workspace = true }
-zeno = { workspace = true }
 
 # Test fixtures and snapshot assertions when running `--no-default-features --tests`.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-image = { workspace = true, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 png = { workspace = true }
 
 
-# A UI Automation client for `tests/gui_harness/accessibility_windows.rs`.
+# COM initialization for the UI Automation client in `tests/gui_harness/accessibility_windows.rs`.
 [target.'cfg(target_os = "windows")'.dev-dependencies]
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility"] }
+windows-sys = { workspace = true, features = ["Win32_System_Com"] }
 
 [[example]]
 name = "coretext_compare"

@@ -453,7 +453,8 @@ impl TextSystem {
                         let para_dir = if spec.is_byte_order() { TextDir::ByteOrder } else { TextDir::Fixed(flow) };
                         let spans_vec: Vec<Span> = if layout_spans.is_empty() { Vec::new() } else { spans_in(layout_spans, a, b, &[], layout_disjoint).collect() };
                         let para_in = TextInput { shape_key: Some(key), hanging_indent: spec.hanging_indent, element_features: spec.element_features, mono_tab_columns: spec.mono_tab_columns, line_height_mode: spec.line_height_mode, wrap_anywhere: spec.wrap_anywhere, pretty, dir: para_dir, ..TextInput::plain(words, &spans_vec, style) };
-                        let l = self.layout_input(&para_in, scale, max_width, align, Keep::Owned);
+                        let prev_hint = match old_mid { [only] if dirty_len == 1 && only.is_shaped() => Some(&*only.layout), _ => None };
+                        let l = self.layout_input_with_prev(&para_in, scale, max_width, align, Keep::Owned, prev_hint);
                         let (h, w) = (if a == b { l.height().max(line) } else { l.height() }, [l.width(), l.full_width()]);
                         if blank_eligible && l.len() <= 1 { shared_blank = Some((l.clone(), h, w)); }
                         (l, h, w)
@@ -526,20 +527,37 @@ impl TextSystem {
             };
             let tail_count = vec.len() - tail_start;
             let sup_end = old_mid_len.saturating_sub(after_mid);
+            let defer_sup = sup_end.saturating_sub(before_mid) > crate::layout::cache::RETIRE_SYNC_SHAPED_CAP;
+            let mut retired_mid = if defer_sup {
+                Vec::with_capacity(sup_end.saturating_sub(before_mid))
+            } else {
+                Vec::new()
+            };
             if dirty_len == old_mid_len {
                 for (idx, new_p) in new_mid.drain(..).enumerate() {
                     let old_p = std::mem::replace(&mut vec[head_len + idx], new_p);
                     if idx >= before_mid && idx < sup_end && old_p.is_shaped() {
-                        self.layouts.recycle_owned_layout(old_p.layout);
+                        if defer_sup {
+                            retired_mid.push(old_p);
+                        } else {
+                            self.layouts.recycle_owned_layout(old_p.layout);
+                        }
                     }
                 }
             } else {
                 types::reserve_paragraph_growth(&mut vec, dirty_len.saturating_sub(old_mid_len));
                 for (idx, old_p) in vec.splice(head_len..tail_start, new_mid.drain(..)).enumerate() {
                     if idx >= before_mid && idx < sup_end && old_p.is_shaped() {
-                        self.layouts.recycle_owned_layout(old_p.layout);
+                        if defer_sup {
+                            retired_mid.push(old_p);
+                        } else {
+                            self.layouts.recycle_owned_layout(old_p.layout);
+                        }
                     }
                 }
+            }
+            if !retired_mid.is_empty() {
+                self.layouts.enqueue_retired_vec(retired_mid, true);
             }
             (vec, tail_count, pl.lazy)
         } else {
@@ -640,8 +658,12 @@ impl TextSystem {
                         exact_int_y &= p.height.fract() == 0.0;
                         any_tail_rebroken = true;
                     }
-                    let py = if want_frac != 0.0 { y.floor() as f32 } else { y.round() as f32 };
-                    p.set_placement(py, want_frac, line_offset);
+                    let (py, y_frac) = if !shaped {
+                        Paragraph::waiting_y_parts(y)
+                    } else {
+                        (if want_frac != 0.0 { y.floor() as f32 } else { y.round() as f32 }, want_frac)
+                    };
+                    p.set_placement(py, y_frac, line_offset);
                     #[cfg(test)]
                     if p.visual_lines_overflowed() {
                         note_tail_layout_read();

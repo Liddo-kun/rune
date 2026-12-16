@@ -18,7 +18,7 @@ use std::ffi::CStr;
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use jni_sys::{JNIEnv, jmethodID, jobject};
+use rune_core::android_ffi::{JNIEnv, jmethodID, jobject};
 
 use crate::app::App;
 use crate::runtime::Waker;
@@ -135,6 +135,7 @@ impl ViewBridge {
             let open_url = get_method(c"openUrl", c"(Ljava/lang/String;)Ljava/lang/String;");
             let get_clipboard = get_method(c"getClipboard", c"()Ldev/rune/RuneClipboard;");
             let get_credentials = get_method(c"getCredentials", c"()Ldev/rune/RuneCredentials;");
+            let get_app_widget = get_method(c"getAppWidget", c"()Ldev/rune/RuneAppWidget;");
             let request_spell_check =
                 get_method(c"requestSpellCheck", c"(JLjava/lang/String;I)Z");
             let update_selection_ui =
@@ -152,6 +153,7 @@ impl ViewBridge {
             if !open_url.is_null() { bridge::set_link_target(env, view, open_url); }
             if !get_clipboard.is_null() { bridge::init_clipboard(env, view, get_clipboard); }
             if !get_credentials.is_null() { super::credentials_jni::init_credentials(env, view, get_credentials); }
+            if !get_app_widget.is_null() { super::widget::init_app_widget(env, view, get_app_widget); }
             if !request_spell_check.is_null() {
                 super::spell_jni::set_spell_target(env, view, request_spell_check);
             }
@@ -204,7 +206,7 @@ pub(super) struct Host {
     pointer_icon: i32,
     back_gesture_intercept: bool,
     pub(super) first_frame: first_frame::FirstFrameLatch,
-    native_window: *mut ndk_sys::ANativeWindow,
+    native_window: *mut rune_core::android_ffi::ANativeWindow,
     bridge: Arc<Mutex<Option<ViewBridge>>>,
     waker: Waker,
     #[cfg(any(feature = "tooling", feature = "hot", all(debug_assertions, feature = "json"), test))]
@@ -294,7 +296,7 @@ impl Host {
         unsafe {
             (**env)
                 .IsSameObject
-                .is_some_and(|same| same(env, view.obj, view_obj) != jni_sys::JNI_FALSE)
+                .is_some_and(|same| same(env, view.obj, view_obj) != rune_core::android_ffi::JNI_FALSE)
         }
     }
 
@@ -448,7 +450,7 @@ impl Host {
             self.native_window = ptr::null_mut();
             // SAFETY: `win` was acquired from `ANativeWindow_fromSurface` and any `wgpu::Surface`
             // referencing it has already been dropped via `surface.detach_surface()`.
-            unsafe { ndk_sys::ANativeWindow_release(win) };
+            unsafe { rune_core::android_ffi::ANativeWindow_release(win) };
         }
     }
 
@@ -677,9 +679,9 @@ pub(crate) fn notify_opened() {
 /// # Safety
 /// `env` must be the UI thread's valid `JNIEnv*` and `this` the live `RuneView` reference.
 pub(super) unsafe extern "system" fn native_clock_changed(
-    env: *mut jni_sys::JNIEnv,
-    this: jni_sys::jobject,
-    kind: jni_sys::jint,
+    env: *mut rune_core::android_ffi::JNIEnv,
+    this: rune_core::android_ffi::jobject,
+    kind: rune_core::android_ffi::jint,
 ) {
     super::bridge::jni_guard((), || {
         if this.is_null() {

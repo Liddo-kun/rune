@@ -1,6 +1,6 @@
 //! Text shaping, layout, font discovery, glyph rasterization, outline filling and icon rendering
 //! for Rune: first-party two-stage shaping & line-breaking layout (wrapping, rich spans, registered families) over embedded and system
-//! fonts, with skrifa, zeno and platform pipelines rasterising glyphs and SVG icons into one greyscale
+//! fonts, with skrifa, rune-svg and platform pipelines rasterising glyphs and SVG icons into one greyscale
 //! atlas. Apps normally reach this crate through `rune::text`.
 //!
 //! Invariants: layouts are in device pixels; every layout is cached by a 64-bit hash of
@@ -25,6 +25,8 @@ use rune_core::tok::{Family, TextStyle};
 mod atlas;
 mod block;
 mod direction;
+#[cfg(target_os = "windows")]
+pub(crate) mod dwrite_com;
 #[doc(hidden)]
 pub mod engine;
 #[doc(hidden)]
@@ -542,6 +544,8 @@ pub struct TextSystem {
     ascii: FxHashMap<u64, Option<Rc<paragraphs::AsciiLine>>>,
     /// Shaper-verified tabular-digit templates for single-line live text (`layout::tabular`).
     tabular: layout::tabular::TabularCache,
+    /// Zero-`Weak` 2-slot cache for incremental single-paragraph shaping and line breaking.
+    incremental_edit: layout::shape::incremental::IncrementalEditCache,
     runs: Cache<Rc<RunLayout>>,
     generation: u32,
     /// Incremented whenever [`Self::drop_shaped`] clears shaped caches so stale

@@ -85,9 +85,12 @@ impl TextSystem {
     /// (`STALE_ELISION_BYTES`, `STALE_RUN_BYTES`).
     pub fn end_commit(&mut self) {
         let g = self.generation;
+        let had_retired_before = self.layouts.has_retired_paragraphs();
         // Release per-commit paragraph cross-width helper before eviction so evicted
         // `ParagraphLayout`s have `Rc::strong_count == 1` and recycle their inner `BrokenParagraph`s.
-        self.last_paragraphs = None;
+        if let Some(last) = self.last_paragraphs.take() {
+            self.retire_paragraph_layout(last);
+        }
         self.last_diff = None;
         self.line_scan = None;
         if !self.superseded.is_empty() {
@@ -188,6 +191,9 @@ impl TextSystem {
         } else {
             shaper_gauge::sync_shaper_gauge();
         }
+        if had_retired_before {
+            self.layouts.step_retired_end_commit_fallback();
+        }
         self.generation = g.wrapping_add(1);
     }
 
@@ -278,6 +284,7 @@ impl TextSystem {
             self.layouts.clear_hints();
             self.layouts.clear_recycled();
             self.paragraphs.clear_ghost();
+            self.incremental_edit.clear();
         }
         let layouts_before = self.layouts.len();
         if self.generation > 0 {
@@ -333,7 +340,9 @@ impl TextSystem {
                         } else {
                             (STALE_BYTES, STALE_ELISION_BYTES, STALE_RUN_BYTES, true)
                         };
-                    self.last_paragraphs = None;
+                    if let Some(last) = self.last_paragraphs.take() {
+                        self.retire_paragraph_layout(last);
+                    }
                     evict_shared_slru(
                         &mut self.layouts,
                         &mut self.paragraphs,
@@ -361,8 +370,11 @@ impl TextSystem {
                     if self.layouts.len() < layouts_before {
                         self.shape_index.mark_untracked();
                     }
-                    self.paragraphs
-                        .retain(|_, e| e.used == g || Rc::strong_count(&e.value) > 1);
+                    self.paragraphs.retain_evicting(
+                        &mut self.layouts,
+                        false,
+                        |_, e| e.used == g || Rc::strong_count(&e.value) > 1,
+                    );
                     self.elisions
                         .retain(|_, e| e.used == g || Rc::strong_count(&e.value.layout) > 1);
                     self.runs
@@ -390,7 +402,15 @@ impl TextSystem {
             retain_shapes(&mut self.shape_index, &self.layouts);
         }
         self.superseded.clear();
-        self.last_paragraphs = None;
+        if let Some(last) = self.last_paragraphs.take() {
+            self.retire_paragraph_layout(last);
+        }
+        if matches!(
+            mode,
+            TrimMode::IdleRest | TrimMode::IdleRestHeldOnly | TrimMode::LocalMeasurer
+        ) {
+            self.layouts.flush_retired();
+        }
         self.last_diff = None;
         self.line_scan = None;
         if mode == TrimMode::IdleRest {
@@ -462,6 +482,7 @@ impl TextSystem {
         if idle_rest {
             crate::icon::area::shrink_idle_scratch();
             crate::raster::effects::shrink_idle_scratch();
+            crate::raster::synthetic_bold::shrink_idle_scratch();
         }
         self.windows.trim(idle_rest);
         self.apple.trim();

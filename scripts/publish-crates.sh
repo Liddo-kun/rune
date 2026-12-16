@@ -158,7 +158,7 @@ fi
 CARGO_TARGET_HOST="$(to_host_path "$TARGET_DIR")"
 export CARGO_TARGET_DIR="$CARGO_TARGET_HOST"
 
-# 29-crate publish closure (core + public companion crates) in topological publish order:
+# 30-crate publish closure (core + public companion crates) in topological publish order:
 #   folder|repo_package|published_name|lib_name|license
 CRATES=(
   "crates/rune-motion|rune-motion|rune-ui-motion|rune_ui_motion|MIT"
@@ -166,6 +166,7 @@ CRATES=(
   "crates/procwatch|procwatch|rune-ui-procwatch|rune_ui_procwatch|MIT"
   "crates/rune-taffy|rune-taffy|rune-ui-taffy|rune_ui_taffy|MIT"
   "crates/rune-core|rune-core|rune-ui-core|rune_ui_core|MIT"
+  "crates/rune-dbus|rune-dbus|rune-ui-dbus|rune_ui_dbus|MIT"
   "crates/rune-svg|rune-svg|rune-ui-svg|rune_ui_svg|MIT AND BSD-3-Clause"
   "crates/rune-window|rune-window|rune-ui-window|rune_ui_window|MIT"
   "crates/rune-a11y|rune-a11y|rune-ui-a11y|rune_ui_a11y|MIT"
@@ -243,13 +244,9 @@ done <<< "$(awk '
     }
   }
   END {
-    if (bad || seen == 0 || seen != parsed) { exit 1 }
+    if (bad || seen != parsed) { exit 1 }
   }
 ' "$SRC/Cargo.toml")"
-if [ "${#PATCHED_VENDOR_CRATES[@]}" -eq 0 ]; then
-  echo "error: no [patch.crates-io] path entries found in $SRC/Cargo.toml" >&2
-  exit 1
-fi
 
 # Locate the crates.io README template (prefer archived copy, fall back to script's sibling).
 if [ -f "$SRC/scripts/publish-crates-readme.md" ]; then
