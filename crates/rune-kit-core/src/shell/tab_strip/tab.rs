@@ -35,7 +35,9 @@ fn lead_chrome(k: &Kit) -> f32 {
 const DOT: f32 = 7.0;
 const BADGE: f32 = 6.0;
 /// The title fades out over its last 16 points (`tab-nav.css`'s mask).
-const FADE: f32 = 16.0;
+// UPSTREAM-DIVERGENCE: 8 on Android, where Tandem's tabs have no close button and a 16 point fade
+// hid too much of a title.
+const FADE: f32 = if cfg!(target_os = "android") { 8.0 } else { 16.0 };
 
 /// A prompt arriving in a background tab rings it once: in over 180 ms, out by 900 ms.
 static PULSE: [Beat; 3] = [

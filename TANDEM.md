@@ -20,6 +20,8 @@ Keyboard input:
 Touch:
 
 - Android: finger and stylus touches are converted from window dp to view points by the view's zoom (`Cx::zoom`), as mouse, hover and wheel input already were; upstream passed them unconverted, so at any zoom other than 1 every tap landed off target by the zoom factor. `crates/rune/src/platform/android/touch.rs` (`apply_android_touch`), `page.rs`; Tandem-owned test `tandem_touch_zoom_tests.rs`, registered at the end of `touch.rs`.
+- Tab strip: `TabStrip::hold_to_drag` attaches a tab's drag with `El::on_long_press_drag` instead of `on_drag` + `claims_drag_axis`, so a finger swipe scrolls the strip and a hold starts the drag; `TabStrip::on_drag_begin` reports a tab starting to move, so the app can close the menu the hold opened. Both off unless set; Tandem's Android app sets them. `crates/rune-kit-core/src/shell/tab_strip.rs` (`TabHandlers`, `bind_tab`).
+- Tab strip, Android: a tab's title fades over its last 8 points instead of 16, and a tab with no close button or status mark leaves no 4 point margin after its title, because Tandem's Android tabs have no close button. `crates/rune-kit-core/src/shell/tab_strip/tab.rs` (`FADE`), `tab/heading.rs` (`PLAIN_END`).
 
 File picker:
 

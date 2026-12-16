@@ -217,6 +217,10 @@ struct TabHandlers<S> {
     group_reorder: Option<Commit<S, TabGroupReorder>>,
     group_tear_out: Option<Commit<S, TabGroupTearOut>>,
     group_tear_move: Option<Commit<S, TabGroupTearMove>>,
+    // UPSTREAM-DIVERGENCE: Tandem's Android app drags a tab only after a hold, so a swipe scrolls
+    // the strip, and closes the tab's menu when the held tab starts to move (`hold_to_drag`).
+    hold_to_drag: bool,
+    drag_begin: Option<Each<S>>,
 }
 
 impl<S: 'static> TabBind for TabHandlers<S> {
@@ -313,7 +317,9 @@ impl<S: 'static> TabBind for TabHandlers<S> {
             self.tear_move.clone(),
         );
         let target = tab::DragTarget { lane, vertical, select_early, active, scroll: ctx.scroll_key.to_owned(), auto: ctx.auto.clone() };
-        slot.claims_drag_axis(!vertical).drag_threshold(claim_threshold).on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| match d.phase {
+        // UPSTREAM-DIVERGENCE: `drag_begin` and the hold-started drag (`TabHandlers::hold_to_drag`).
+        let begin = self.drag_begin.clone();
+        let drag = move |s: &mut S, d: &mut Drag, tx: &mut Tx| match d.phase {
             Phase::Down => {
                 if tab::drag_down(access(s), &target, d, select.is_some(), tx)
                     && let Some(f) = &select
@@ -323,10 +329,17 @@ impl<S: 'static> TabBind for TabHandlers<S> {
                 }
             }
             Phase::Move => {
+                let was_dragging = access(s).dragging().is_some();
                 if let Some(mv) = tab::drag_move(access(s), &target, d, &id, reorder.is_some(), tear_move.is_some(), tx)
                     && let Some(f) = &tear_move
                 {
                     f(s, mv, tx);
+                }
+                if !was_dragging
+                    && access(s).dragging().is_some()
+                    && let Some(f) = &begin
+                {
+                    f(s, &id, tx);
                 }
             }
             Phase::Up => match tab::drag_up(access(s), d, target.select_early, tx) {
@@ -354,7 +367,11 @@ impl<S: 'static> TabBind for TabHandlers<S> {
                 }
                 Release::GroupReorder(_) | Release::GroupTearOut(_) => {}
             },
-        })
+        };
+        if self.hold_to_drag {
+            return slot.on_long_press_drag(drag);
+        }
+        slot.claims_drag_axis(!vertical).drag_threshold(claim_threshold).on_drag(drag)
     }
 
     fn bind_group_header(&self, mut header: El, ctx: GroupBindCtx<'_>) -> El {
@@ -447,6 +464,8 @@ impl<'a, S: 'static> TabStrip<'a, S> {
                 access: None, select: None, close: None, double: None, hover: None, reorder: None,
                 drop_onto: None, tear_out: None, tear_move: None, group_press: None, group_reorder: None,
                 group_tear_out: None, group_tear_move: None,
+                // UPSTREAM-DIVERGENCE: see `TabHandlers::hold_to_drag`.
+                hold_to_drag: false, drag_begin: None,
             },
         }
     }
@@ -620,6 +639,15 @@ impl<'a, S: 'static> TabStrip<'a, S> {
         [rc] on_group_tear_out(f: impl Fn(&mut S, TabGroupTearOut, &mut Tx) + 'static) => handlers.group_tear_out;
         /// Each move of a torn-out [`TabGroup`], and its return to the strip, while the button is still down.
         [rc] on_group_tear_move(f: impl Fn(&mut S, TabGroupTearMove, &mut Tx) + 'static) => handlers.group_tear_move;
+        // UPSTREAM-DIVERGENCE: Tandem's Android app (see `TabHandlers::hold_to_drag`).
+        /// A tab drags only once a press has been held for the long-press time (`El::on_long_press_drag`),
+        /// and claims no drag axis, so a finger swiping across the tabs scrolls the strip. An app can
+        /// add `El::on_long_press` to the tab ([`TabItem::decorate`]) to show a menu at the same hold.
+        /// Default `false`.
+        [set] hold_to_drag(on: bool) => handlers.hold_to_drag;
+        /// A held or pressed tab starting to move (reorder or tear-out), once per drag, by its id:
+        /// for closing what the hold opened.
+        [rc] on_drag_begin(f: impl Fn(&mut S, &str, &mut Tx) + 'static) => handlers.drag_begin;
     }
 
     /// The strip. A torn-out tab stays inside the strip's clip; [`Self::build_layered`] lifts it out.

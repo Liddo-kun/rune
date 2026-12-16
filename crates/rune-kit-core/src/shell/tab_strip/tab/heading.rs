@@ -8,7 +8,9 @@ use super::super::TabDensity;
 use crate::Kit;
 
 /// Trailing title margin on a horizontal tab with no close button or status mark.
-const PLAIN_END: f32 = 4.0;
+// UPSTREAM-DIVERGENCE: none on Android, where Tandem's tabs have no close button, so a title runs
+// to the tab's padding.
+const PLAIN_END: f32 = if cfg!(target_os = "android") { 0.0 } else { 4.0 };
 
 /// Whether the tab's title is omitted or hides under the pointer (so automatic tooltips attach
 /// to the tab slot instead of the inner title label).
