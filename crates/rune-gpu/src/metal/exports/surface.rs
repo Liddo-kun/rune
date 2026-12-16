@@ -9,8 +9,9 @@ use std::sync::Arc;
 use objc2::runtime::AnyObject;
 
 use crate::types::{
-    BufferAddress, BufferSize, DisplayHdrInfo, Extent3d, SubmissionIndex, SurfaceCapabilities,
-    SurfaceConfiguration, SurfaceTarget, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    BufferAddress, BufferAsyncError, BufferSize, DisplayHdrInfo, ErrorFilter, Extent3d,
+    SubmissionIndex, SurfaceCapabilities, SurfaceConfiguration, SurfaceTarget,
+    TexelCopyBufferLayout, TexelCopyTextureInfo,
 };
 
 use super::super::queue::MetalQueue;
@@ -74,24 +75,73 @@ impl Queue {
     }
 
     pub fn submit<I: IntoIterator<Item = CommandBuffer>>(&self, command_buffers: I) -> SubmissionIndex {
-        let mut last = 0u64;
-        for cb in command_buffers {
-            if cb.used_buffers.iter().any(Buffer::is_mapped_or_pending) {
-                self.0.0.report(
-                    crate::types::ErrorFilter::Validation,
-                    "Queue::submit: command buffer references a mapped or pending-map buffer".into(),
-                );
-                continue;
+        const MAPPED_ERR: &str =
+            "Queue::submit: command buffer references a mapped or pending-map buffer";
+
+        let mut iter = command_buffers.into_iter();
+        let Some(first) = iter.next() else {
+            return SubmissionIndex::new(0);
+        };
+        let Some(second) = iter.next() else {
+            if first.used_buffers.iter().any(Buffer::is_mapped_or_pending) {
+                // Drop `work_done` (rejected batch never executed) and fail deferred maps BEFORE
+                // `report()`, because an uncaptured validation error panics.
+                drop(first.work_done);
+                for (_, _, _, map_cb) in first.deferred_maps {
+                    map_cb(Err(BufferAsyncError));
+                }
+                self.0.0.report(ErrorFilter::Validation, MAPPED_ERR.into());
+                return SubmissionIndex::new(0);
             }
-            last = self.0.submit_direct(cb.raw);
-            for (buf, mode, range, map_cb) in cb.deferred_maps {
+            let last = self.0.submit_direct_no_drain(first.raw);
+            for (buf, mode, range, map_cb) in first.deferred_maps {
                 buf.slice(range).map_async(mode, map_cb);
             }
-            for done in cb.work_done {
+            for done in first.work_done {
                 self.0.0.after(Callback::Done(done));
             }
+            self.0.drain_callbacks();
+            return last;
+        };
+
+        let mut batch = Vec::with_capacity(iter.size_hint().0.saturating_add(2));
+        batch.push(first);
+        batch.push(second);
+        batch.extend(iter);
+        if batch
+            .iter()
+            .any(|cb| cb.used_buffers.iter().any(Buffer::is_mapped_or_pending))
+        {
+            // Drop `work_done` (rejected batch never executed) and fail all deferred maps BEFORE
+            // `report()`, because an uncaptured validation error panics.
+            for cb in batch {
+                drop(cb.work_done);
+                for (_, _, _, map_cb) in cb.deferred_maps {
+                    map_cb(Err(BufferAsyncError));
+                }
+            }
+            self.0.0.report(ErrorFilter::Validation, MAPPED_ERR.into());
+            return SubmissionIndex::new(0);
         }
-        SubmissionIndex::new(last)
+
+        let mut last = SubmissionIndex::new(0);
+        let mut deferred_maps = Vec::new();
+        let mut work_done = Vec::new();
+        for cb in batch {
+            last = self.0.submit_direct_no_drain(cb.raw);
+            deferred_maps.extend(cb.deferred_maps);
+            work_done.extend(cb.work_done);
+        }
+        // Schedule deferred maps strictly before `work_done` after every CB commits, then drain
+        // once so no callback can re-enter mid-batch and map callbacks finish ahead of `work_done`.
+        for (buf, mode, range, map_cb) in deferred_maps {
+            buf.slice(range).map_async(mode, map_cb);
+        }
+        for done in work_done {
+            self.0.0.after(Callback::Done(done));
+        }
+        self.0.drain_callbacks();
+        last
     }
 
     pub fn present(&self, texture: SurfaceTexture) {
@@ -149,9 +199,75 @@ impl SurfaceTexture {
 /// Concrete Metal presentation surface retaining any owned window target until AFTER
 /// `MetalSurface` (and its KVO-synchronized `CAMetalLayer`) is dropped.
 pub struct Surface<'window> {
-    pub(crate) raw: MetalSurface,
-    pub(super) bound: std::sync::Mutex<Option<Arc<MetalQueue>>>,
+    pub(crate) raw: Arc<MetalSurface>,
+    pub(super) bound: Arc<std::sync::Mutex<Option<Arc<MetalQueue>>>>,
     pub(super) _target: Option<SurfaceTarget<'window>>,
+}
+
+/// Thread-safe handle leasing `get_current_texture()` and `present()` access to a native Metal
+/// surface while its owning `Surface<'window>` retains `_target`.
+///
+/// Callers must revoke and drop all outstanding leases before reconfiguring, resizing, or
+/// dropping the owning `Surface<'window>`.
+#[cfg(direct_metal)]
+#[derive(Clone)]
+pub struct MetalSurfaceLease {
+    raw: Arc<MetalSurface>,
+    bound: Arc<std::sync::Mutex<Option<Arc<MetalQueue>>>>,
+}
+
+#[cfg(direct_metal)]
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<MetalSurfaceLease>();
+};
+
+#[cfg(direct_metal)]
+impl fmt::Debug for MetalSurfaceLease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MetalSurfaceLease")
+    }
+}
+
+#[cfg(direct_metal)]
+impl MetalSurfaceLease {
+    #[must_use]
+    pub fn get_current_texture(&self) -> CurrentSurfaceTexture {
+        acquire_current_texture(&self.raw, &self.bound)
+    }
+
+    pub fn present(&self, texture: SurfaceTexture) {
+        texture.present();
+    }
+}
+
+fn acquire_current_texture(
+    raw: &MetalSurface,
+    bound: &std::sync::Mutex<Option<Arc<MetalQueue>>>,
+) -> CurrentSurfaceTexture {
+    let queue = bound.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (tex, status, output) = raw.get_current_texture_direct();
+    match (tex, status) {
+        (Some(t), crate::types::SurfaceStatus::Good) => CurrentSurfaceTexture::Success(SurfaceTexture {
+            texture: Texture::new(t),
+            suboptimal: false,
+            queue,
+            output: Some(output),
+        }),
+        (Some(t), crate::types::SurfaceStatus::Suboptimal) => {
+            CurrentSurfaceTexture::Suboptimal(SurfaceTexture {
+                texture: Texture::new(t),
+                suboptimal: true,
+                queue,
+                output: Some(output),
+            })
+        }
+        (_, crate::types::SurfaceStatus::Timeout) => CurrentSurfaceTexture::Timeout,
+        (_, crate::types::SurfaceStatus::Occluded) => CurrentSurfaceTexture::Occluded,
+        (_, crate::types::SurfaceStatus::Outdated) => CurrentSurfaceTexture::Outdated,
+        (_, crate::types::SurfaceStatus::Validation) => CurrentSurfaceTexture::Validation,
+        (_, crate::types::SurfaceStatus::Lost) | (None, _) => CurrentSurfaceTexture::Lost,
+    }
 }
 
 impl fmt::Debug for Surface<'_> {
@@ -173,8 +289,8 @@ impl Surface<'static> {
         // SAFETY: caller guarantees `ptr` is a live `CALayer` / `CAMetalLayer`.
         let mtl_layer = unsafe { super::super::surface::from_ca_layer_direct(ptr) };
         Ok(Self {
-            raw: super::super::surface::from_layer_direct(mtl_layer),
-            bound: std::sync::Mutex::new(None),
+            raw: Arc::new(super::super::surface::from_layer_direct(mtl_layer)),
+            bound: Arc::new(std::sync::Mutex::new(None)),
             _target: None,
         })
     }
@@ -228,31 +344,20 @@ impl Surface<'_> {
             Some(Arc::new(MetalQueue(device.0.shared.clone())));
     }
 
+    /// Creates a cloneable `Send + Sync` lease for off-main-thread drawable acquisition and
+    /// presentation while this `Surface<'window>` retains ownership of `_target`.
+    #[cfg(direct_metal)]
+    #[must_use]
+    pub fn lease(&self) -> MetalSurfaceLease {
+        MetalSurfaceLease {
+            raw: Arc::clone(&self.raw),
+            bound: Arc::clone(&self.bound),
+        }
+    }
+
     #[must_use]
     pub fn get_current_texture(&self) -> CurrentSurfaceTexture {
-        let queue = self.bound.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let (tex, status, output) = self.raw.get_current_texture_direct();
-        match (tex, status) {
-            (Some(t), crate::types::SurfaceStatus::Good) => CurrentSurfaceTexture::Success(SurfaceTexture {
-                texture: Texture::new(t),
-                suboptimal: false,
-                queue,
-                output: Some(output),
-            }),
-            (Some(t), crate::types::SurfaceStatus::Suboptimal) => {
-                CurrentSurfaceTexture::Suboptimal(SurfaceTexture {
-                    texture: Texture::new(t),
-                    suboptimal: true,
-                    queue,
-                    output: Some(output),
-                })
-            }
-            (_, crate::types::SurfaceStatus::Timeout) => CurrentSurfaceTexture::Timeout,
-            (_, crate::types::SurfaceStatus::Occluded) => CurrentSurfaceTexture::Occluded,
-            (_, crate::types::SurfaceStatus::Outdated) => CurrentSurfaceTexture::Outdated,
-            (_, crate::types::SurfaceStatus::Validation) => CurrentSurfaceTexture::Validation,
-            (_, crate::types::SurfaceStatus::Lost) | (None, _) => CurrentSurfaceTexture::Lost,
-        }
+        acquire_current_texture(&self.raw, &self.bound)
     }
 }
 
@@ -294,3 +399,7 @@ pub mod util {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "mapped_submit_tests.rs"]
+mod mapped_submit_tests;

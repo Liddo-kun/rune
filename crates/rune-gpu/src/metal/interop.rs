@@ -15,7 +15,9 @@ pub use super::builtin::{
     builtin_misses, drop_builtin_shader_library, register_builtin_library,
     register_effects_metallib,
 };
-pub use super::surface::set_surface_frame_latency;
+pub use super::surface::{
+    set_surface_frame_latency, set_surface_host_occluded, set_surface_off_main_lease,
+};
 pub use super::shader::render_msl;
 pub use crate::MetalTimeoutReason;
 
@@ -133,7 +135,7 @@ pub(crate) fn set_texture_purgeable(
 /// A texture over `raw`, made on `raw_device`'s device and matching `desc`, which `owner` keeps valid.
 #[cfg(direct_metal)]
 pub fn texture_from_raw(raw: Obj<dyn objc2_metal::MTLTexture>, desc: &crate::TextureDescriptor<'_>, owner: Owner) -> crate::Texture {
-    exports::Texture::new(resource::MetalTexture::from_raw(raw, desc, owner))
+    exports::Texture::new(resource::MetalTexture::from_raw(raw, desc, owner, None))
 }
 
 /// Whether `module`, made on this backend, can make pipelines from all its entry points: false
@@ -422,6 +424,10 @@ pub(crate) fn owns(queue: &crate::Queue) -> bool {
 
 /// Staging's in-place writer: a Metal buffer the GPU only reads takes writes into its storage.
 fn write_in_place(buffer: &crate::Buffer, offset: u64, data: &[u8]) -> bool {
+    #[cfg(direct_metal)]
+    if buffer.is_mapped_or_pending() {
+        return false;
+    }
     let Some(b) = as_metal_buffer(buffer) else { return false };
     if !b.store.is_valid() { return true }
     if offset.checked_add(data.len() as u64).is_none_or(|end| end > b.store.size()) { return false }

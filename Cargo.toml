@@ -21,6 +21,7 @@ members = [
     "crates/rune-svg",
     "crates/rune-text",
     "crates/rune-transfer",
+    "crates/rune-unicode",
     "crates/rune-update",
     "crates/rune-ref",
     "crates/rune-justify",
@@ -36,6 +37,7 @@ members = [
     "crates/procwatch",
     "crates/rune-register",
     "crates/rune-knobs",
+    "crates/rune-layout",
     "crates/rune-mac",
     "crates/rune-notify",
     "crates/rune-mermaid",
@@ -157,6 +159,7 @@ rune-image = { path = "crates/rune-image", default-features = false }
 rune-kit-core = { path = "crates/rune-kit-core", default-features = false }
 rune-kit = { path = "crates/rune-kit", default-features = false }
 rune-knobs = { path = "crates/rune-knobs" }
+rune-layout = { path = "crates/rune-layout" }
 rune-light = { path = "crates/rune-light" }
 rune-psychoscript = { path = "crates/rune-psychoscript" }
 rune-media = { path = "crates/rune-media", default-features = false }
@@ -180,6 +183,7 @@ rune-svg = { path = "crates/rune-svg", default-features = false }
 rune-taffy = { path = "crates/rune-taffy" }
 rune-text = { path = "crates/rune-text", default-features = false }
 rune-transfer = { path = "crates/rune-transfer", default-features = false }
+rune-unicode = { path = "crates/rune-unicode" }
 rune-update = { path = "crates/rune-update", default-features = false }
 rune-window = { path = "crates/rune-window", default-features = false }
 rune-theme-opencode = { path = "themes/opencode" }
@@ -187,7 +191,7 @@ rune-theme-opencode = { path = "themes/opencode" }
 # Shared external crates.
 block2 = "0.6"
 brotli-decompressor = { version = "5", default-features = false, features = ["std"] }
-bytemuck = { version = "1.25", features = ["derive", "min_const_generics"] }
+bytemuck = { version = "1.25", features = ["min_const_generics"] }
 harfrust = { version = "0.12", default-features = false, features = ["std"] }
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 js-sys = "0.3"
@@ -289,8 +293,10 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
+# Proc-macros and build scripts expand small inputs in milliseconds; compiling them at -O2
+# burns ~44 CPU-s on release builds without improving target binary codegen.
 [profile.release.build-override]
-opt-level = 2
+opt-level = 0
 
 # Parallelize LLVM backend codegen on critical-path workspace and dependency crates while keeping
 # `opt-level = "s"` and `lto = "thin"` so ThinLTO's cross-module summary preserves dead-code

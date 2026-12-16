@@ -16,6 +16,8 @@ mod pipeline_direct;
 pub mod resources;
 pub mod surface;
 
+#[cfg(direct_metal)]
+pub use surface::MetalSurfaceLease;
 pub use surface::{CurrentSurfaceTexture, Queue, Surface, SurfaceTexture, util};
 
 use core::ffi::c_void;
@@ -168,8 +170,8 @@ impl Instance {
             })
         }?;
         Ok(Surface {
-            raw,
-            bound: std::sync::Mutex::new(None),
+            raw: std::sync::Arc::new(raw),
+            bound: std::sync::Arc::new(std::sync::Mutex::new(None)),
             _target: Some(owned_target),
         })
     }
@@ -183,8 +185,8 @@ impl Instance {
         // SAFETY: caller upholds target handle validity and lifetime.
         let raw = unsafe { Self::create_surface_from_raw(target) }?;
         Ok(Surface {
-            raw,
-            bound: std::sync::Mutex::new(None),
+            raw: std::sync::Arc::new(raw),
+            bound: std::sync::Arc::new(std::sync::Mutex::new(None)),
             _target: None,
         })
     }
@@ -322,7 +324,7 @@ impl Device {
         desc: &TextureDescriptor<'_>,
         owner: Owner,
     ) -> Texture {
-        Texture::new(MetalTexture::from_raw(raw, desc, owner))
+        Texture::new(MetalTexture::from_raw(raw, desc, owner, Some(self.0.shared.clone())))
     }
 
     /// Zero-copy `IOSurfaceRef` -> `MTLTexture` import via
@@ -615,6 +617,9 @@ unsafe fn new_texture_from_iosurface(
     }
     if desc.usage.contains(crate::types::TextureUsages::RENDER_ATTACHMENT) {
         usage |= MTLTextureUsage::RenderTarget;
+    }
+    if desc.view_formats.iter().any(|&vf| vf != desc.format) {
+        usage |= MTLTextureUsage::PixelFormatView;
     }
     mtl_desc.setUsage(usage);
     mtl_desc.setStorageMode(MTLStorageMode::Shared);

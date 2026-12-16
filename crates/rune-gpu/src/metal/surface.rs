@@ -22,8 +22,8 @@ use crate::surface_hdr::{
     validate_color_space,
 };
 
-use super::format::{compact_pixel_format, try_pixel_format};
-use super::resource::{MetalTexture, TextureRaw};
+use super::format::{compact_pixel_format, try_pixel_format, try_view_pixel_format};
+use super::resource::{MetalTexture, TextureRaw, copy_view_formats};
 use super::submit::{IN_FLIGHT, PaceWake};
 use super::{MetalDevice, Obj, Shared, send_sync};
 
@@ -43,6 +43,7 @@ struct ConfiguredSurface {
     format: crate::types::TextureFormat,
     compact: Option<crate::CompactWideColorFormat>,
     usage: crate::types::TextureUsages,
+    view_formats: Option<Arc<[crate::types::TextureFormat]>>,
     /// Maximum in-flight GPU frames for this surface (`1` for 2-drawable double buffering, `2`
     /// for 3-drawable triple buffering), matching `CAMetalLayer.maximumDrawableCount - 1`.
     max_in_flight: usize,
@@ -85,6 +86,13 @@ pub(crate) struct MetalSurface {
     /// `MTLEvent` wait) so `get_current_texture` returns `Outdated` instead of `Good` with stale
     /// dimensions or format until reconfiguration succeeds.
     needs_reconfigure: AtomicBool,
+    /// Main-thread-maintained occlusion/hidden/minimized flag read while `off_main_lease` is set
+    /// so off-main-thread acquires never touch AppKit `NSView`/`NSWindow`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) host_occluded: AtomicBool,
+    /// `true` while an exclusive off-main-thread `MetalSurfaceLease` owns drawable acquisition.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) off_main_lease: AtomicBool,
 }
 
 impl Drop for MetalSurface {
@@ -97,6 +105,8 @@ impl Drop for MetalSurface {
         self.last_timeout.store(TIMEOUT_NONE, Ordering::Relaxed);
         self.wake_armed.store(false, Ordering::Relaxed);
         self.needs_reconfigure.store(false, Ordering::Relaxed);
+        self.host_occluded.store(false, Ordering::Relaxed);
+        self.off_main_lease.store(false, Ordering::Relaxed);
         if let Some(cfg) = self.configured.get_mut().take() {
             cfg.shared.cancel_pace_wake(self.id);
         }
@@ -164,6 +174,8 @@ pub(super) fn from_layer_direct(layer: Retained<CAMetalLayer>) -> MetalSurface {
         wake_armed: AtomicBool::new(false),
         compact_wide_color: AtomicBool::new(false),
         needs_reconfigure: AtomicBool::new(false),
+        host_occluded: AtomicBool::new(false),
+        off_main_lease: AtomicBool::new(false),
     }
 }
 
@@ -198,6 +210,14 @@ impl MetalSurface {
 
     pub(super) fn set_compact_wide_color(&self, compact: bool) {
         self.compact_wide_color.store(compact, Ordering::Release);
+    }
+
+    pub(super) fn set_host_occluded(&self, occluded: bool) {
+        self.host_occluded.store(occluded, Ordering::Release);
+    }
+
+    pub(super) fn set_off_main_lease(&self, active: bool) {
+        self.off_main_lease.store(active, Ordering::Release);
     }
 
     pub(super) fn active_compact_wide_color(&self) -> Option<crate::CompactWideColorFormat> {
@@ -292,6 +312,15 @@ impl MetalSurface {
             );
             return;
         };
+        if let Some(&bad_view) = config.view_formats.iter().find(|&&vf| {
+            try_view_pixel_format(config.format, Some(vf), crate::types::TextureAspect::All).is_none()
+        }) {
+            device.shared.report(
+                crate::types::ErrorFilter::Validation,
+                super::unsupported_message(format_args!("surface view format {bad_view:?} for {:?}", config.format)),
+            );
+            return;
+        }
         let mut action = match validate_color_space(config.format, config.color_space, edr::color_space_support()) {
             Ok(action) => action,
             Err(message) => {
@@ -382,6 +411,7 @@ impl MetalSurface {
                     format: config.format,
                     compact: compact.map(|(fmt, _)| fmt),
                     usage: config.usage,
+                    view_formats: copy_view_formats(&config.view_formats),
                     max_in_flight,
                     overridden_auto_colorspace: saved,
                 });
@@ -406,7 +436,10 @@ impl MetalSurface {
                 ResolvedColorSpace::Preserve(saved) => layer.setColorspace(saved.as_deref()),
                 ResolvedColorSpace::Tagged(space) => layer.setColorspace(Some(&space)),
             }
-            layer.setFramebufferOnly(config.usage == crate::types::TextureUsages::RENDER_ATTACHMENT);
+            let has_view_alias = config.view_formats.iter().any(|&vf| vf != config.format);
+            layer.setFramebufferOnly(
+                config.usage == crate::types::TextureUsages::RENDER_ATTACHMENT && !has_view_alias,
+            );
             match config.alpha_mode {
                 crate::types::CompositeAlphaMode::Auto | crate::types::CompositeAlphaMode::Opaque => layer.setOpaque(true),
                 crate::types::CompositeAlphaMode::PreMultiplied | crate::types::CompositeAlphaMode::PostMultiplied => layer.setOpaque(false),
@@ -448,15 +481,21 @@ impl MetalSurface {
             drop(layer_guard);
             return none(crate::types::SurfaceStatus::Outdated, None);
         }
-        let (shared, format, usage, max_in_flight) = match self.configured.lock().as_ref() {
-            Some(cfg) => (Some(cfg.shared.clone()), cfg.format, cfg.usage, cfg.max_in_flight),
-            None => (None, crate::types::TextureFormat::Bgra8Unorm, crate::types::TextureUsages::RENDER_ATTACHMENT, IN_FLIGHT),
+        let (shared, format, usage, view_formats, max_in_flight) = match self.configured.lock().as_ref() {
+            Some(cfg) => (Some(cfg.shared.clone()), cfg.format, cfg.usage, cfg.view_formats.clone(), cfg.max_in_flight),
+            None => (None, crate::types::TextureFormat::Bgra8Unorm, crate::types::TextureUsages::RENDER_ATTACHMENT, None, IN_FLIGHT),
         };
+        let off_main = self.off_main_lease.load(Ordering::Acquire);
         if self.is_occluded() {
             drop(layer_guard);
             return none(crate::types::SurfaceStatus::Occluded, shared);
         }
         let transaction = self.layer.presentsWithTransaction();
+        if off_main && transaction {
+            // Never commit a synchronous Core Animation transaction from a leased worker thread.
+            drop(layer_guard);
+            return none(crate::types::SurfaceStatus::Outdated, shared);
+        }
         if let Some(shared) = &shared {
             // Drop completed `CAMetalDrawable`s before asking the layer for a new one.
             shared.reap();
@@ -473,10 +512,12 @@ impl MetalSurface {
                 }
             } else if let Err(target) = shared.try_pace_surface(surface_id, max_in_flight) {
                 // Non-transactional frame: yield immediately as `Timeout` instead of stalling the
-                // AppKit main thread, while retiring the oldest in-flight frame and waking off-thread.
+                // calling thread; skip host slot-wake while the off-main-thread lease owns pacing.
                 drop(layer_guard);
                 self.last_timeout.store(TIMEOUT_SLOT_BUSY, Ordering::Release);
-                self.arm_pace_wake(shared, target);
+                if !off_main {
+                    self.arm_pace_wake(shared, target);
+                }
                 return none(crate::types::SurfaceStatus::Timeout, Some(shared.clone()));
             }
         }
@@ -488,6 +529,7 @@ impl MetalSurface {
             drop(layer_guard);
             self.last_timeout.store(TIMEOUT_NEXT_DRAWABLE_NIL, Ordering::Release);
             if !transaction
+                && !off_main
                 && let Some(shared) = &shared
                 && let Some(target) = shared.oldest_in_flight_surface(surface_id)
             {
@@ -511,8 +553,8 @@ impl MetalSurface {
             shared.cancel_pace_wake(surface_id);
         }
         let raw = match &shared {
-            Some(s) => s.pool.make_drawable_texture(raw_texture, format, usage),
-            None => Arc::new(TextureRaw::drawable(raw_texture, format, usage)),
+            Some(s) => s.pool.make_drawable_texture(raw_texture, format, usage, view_formats),
+            None => Arc::new(TextureRaw::drawable(raw_texture, format, usage, view_formats)),
         };
         let texture = MetalTexture { raw, shared };
         (Some(texture), crate::types::SurfaceStatus::Good, output)
@@ -530,6 +572,34 @@ pub fn set_surface_frame_latency(surface: &crate::Surface<'_>, max_in_flight: u3
     #[cfg(not(direct_metal))]
     {
         let _ = (surface, max_in_flight);
+        false
+    }
+}
+
+/// Updates the main-thread-maintained atomic occlusion flag on a native Metal surface.
+pub fn set_surface_host_occluded(surface: &crate::Surface<'_>, occluded: bool) -> bool {
+    #[cfg(direct_metal)]
+    {
+        surface.raw.set_host_occluded(occluded);
+        true
+    }
+    #[cfg(not(direct_metal))]
+    {
+        let _ = (surface, occluded);
+        false
+    }
+}
+
+/// Marks whether an exclusive off-main-thread `MetalSurfaceLease` currently owns `surface`.
+pub fn set_surface_off_main_lease(surface: &crate::Surface<'_>, active: bool) -> bool {
+    #[cfg(direct_metal)]
+    {
+        surface.raw.set_off_main_lease(active);
+        true
+    }
+    #[cfg(not(direct_metal))]
+    {
+        let _ = (surface, active);
         false
     }
 }
